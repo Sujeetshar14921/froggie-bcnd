@@ -107,15 +107,19 @@ async function computeUserGrowthSnapshot(userId: string): Promise<GrowthAnalytic
     });
   }
 
+  const activeDateSet = new Set(
+    practiceRows.filter((r) => Number(r.actions_count) > 0).map((r) => r.practice_date),
+  );
   let currentStreakDays = 0;
-  for (let i = last7Days.length - 1; i >= 0; i -= 1) {
-    if (last7Days[i].practiced) {
-      currentStreakDays += 1;
-    } else if (i === last7Days.length - 1) {
-      continue;
-    } else {
-      break;
-    }
+  const streakCursor = new Date(
+    Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate()),
+  );
+  if (!activeDateSet.has(formatIsoDay(streakCursor))) {
+    streakCursor.setUTCDate(streakCursor.getUTCDate() - 1);
+  }
+  while (activeDateSet.has(formatIsoDay(streakCursor))) {
+    currentStreakDays += 1;
+    streakCursor.setUTCDate(streakCursor.getUTCDate() - 1);
   }
 
   let longestStreakDays = currentStreakDays;
@@ -132,6 +136,30 @@ async function computeUserGrowthSnapshot(userId: string): Promise<GrowthAnalytic
     if (running > longestStreakDays) longestStreakDays = running;
     prevTime = t;
   }
+
+  const yearAgo = new Date(today);
+  yearAgo.setUTCDate(today.getUTCDate() - 365);
+  const yearCutoffIso = formatIsoDay(yearAgo);
+  const activityHistory: DailyPracticeDay[] = practiceRows
+    .filter((r) => Number(r.actions_count) > 0 && r.practice_date >= yearCutoffIso)
+    .map((r) => {
+      const dt = new Date(`${r.practice_date}T00:00:00Z`);
+      const actionsCount = Number(r.actions_count ?? 0);
+      return {
+        dateIso: r.practice_date,
+        dayShort: getShortDayName(dt),
+        practiced: actionsCount > 0,
+        actionsCount,
+        interviewsCount: Number(r.interviews_count ?? 0),
+        resumeUpdatesCount: Number(r.resume_updates_count ?? 0),
+      };
+    });
+
+  const totalActiveDays = activeDateSet.size;
+  const totalActionsCount = practiceRows.reduce(
+    (sum, r) => sum + Number(r.actions_count ?? 0),
+    0,
+  );
 
   const todayEntry = last7Days[last7Days.length - 1];
   const resumeFixesAppliedCount = practiceRows.reduce(
@@ -211,6 +239,8 @@ async function computeUserGrowthSnapshot(userId: string): Promise<GrowthAnalytic
     practicedToday: todayEntry.practiced,
     todayActionsCount: todayEntry.actionsCount,
     dailyGoalActions: 2,
+    totalActiveDays,
+    totalActionsCount,
     resumeInitialAvgScore,
     resumeCurrentAvgScore,
     resumeFixesAppliedCount,
@@ -219,6 +249,7 @@ async function computeUserGrowthSnapshot(userId: string): Promise<GrowthAnalytic
     interviewCurrentAvgPct,
     averageIntegrityPct,
     last7Days,
+    activityHistory,
     recentSessions: allSessions.slice(0, 10),
   };
 }

@@ -292,7 +292,8 @@ resumesRouter.post(
     const idPrefix =
       parsed.documentKind === 'cover-letter' ? 'cover' : parsed.documentKind || 'resume';
     const id = `${idPrefix}-${crypto.randomUUID().slice(0, 12)}`;
-    const defaultTemplate = parsed.documentKind === 'cover-letter' ? 'cover-modern' : 'classic';
+    const defaultTemplate =
+      parsed.documentKind === 'cover-letter' ? 'custom-cover-letter' : 'custom-latex';
 
     const initialData = {
       personal: {
@@ -322,7 +323,10 @@ resumesRouter.post(
           id,
           user_id: userId,
           title: parsed.title,
-          document_kind: toDbDocumentKind(parsed.entryFile),
+          document_kind:
+            parsed.documentKind === 'cover-letter'
+              ? 'cover-letter'
+              : toDbDocumentKind(parsed.entryFile),
           linked_resume_id: null,
           parent_resume_id: null,
           tailored_for_role: null,
@@ -441,11 +445,15 @@ resumesRouter.patch(
       updated_at: new Date().toISOString(),
     };
     if (parsed.title !== undefined) patchPayload.title = parsed.title;
+    if (parsed.documentKind !== undefined) {
+      patchPayload.document_kind = toDbDocumentKind(parsed.documentKind);
+    }
     if (parsed.entryFile !== undefined) {
       patchPayload.entry_file = parsed.entryFile;
-      patchPayload.document_kind = toDbDocumentKind(parsed.entryFile);
-    } else if (parsed.documentKind !== undefined) {
-      patchPayload.document_kind = toDbDocumentKind(parsed.documentKind);
+      const entryKind = resolveDocumentKindFromEntryFile(parsed.entryFile);
+      if (parsed.documentKind === undefined || entryKind === 'cover-letter' || entryKind === 'resume') {
+        patchPayload.document_kind = toDbDocumentKind(parsed.entryFile);
+      }
     }
     if (parsed.linkedResumeId !== undefined) patchPayload.linked_resume_id = parsed.linkedResumeId;
     if (parsed.parentResumeId !== undefined) patchPayload.parent_resume_id = parsed.parentResumeId;

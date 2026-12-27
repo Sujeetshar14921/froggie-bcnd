@@ -1,9 +1,9 @@
 import zlib from 'node:zlib';
 import {
   type DocumentKind,
+  inferDocumentKind,
   type ProjectFile,
   RESUME_ENTRY_FILE,
-  resolveDocumentKindFromEntryFile,
 } from '../types/domain.js';
 
 export interface ParsedLatexZipProject {
@@ -15,7 +15,7 @@ export interface ParsedLatexZipProject {
   photoDataUrl?: string;
 }
 
-const ALLOWED_TEXT_EXT = /\.(tex|cls|sty|bib|bst|txt|md|cfg|def|lco|ldf)$/i;
+const ALLOWED_TEXT_EXT = /\.(tex|ltx|cls|sty|bib|bst|txt|md|cfg|def|lco|ldf)$/i;
 const IMAGE_EXT_TO_MIME: Record<string, string> = {
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
@@ -29,6 +29,7 @@ const IGNORED_BUILD_EXT = /\.(aux|log|out|toc|fls|fdb_latexmk|synctex\.gz|pdf|dv
 const MAX_FILES = 120;
 const MAX_TOTAL_UNCOMPRESSED_BYTES = 4 * 1024 * 1024;
 const MAX_IMAGE_BYTES = 450 * 1024;
+const MAX_TOTAL_IMAGE_BYTES = 1536 * 1024;
 
 function sanitizeZipPath(rawName: string): string | null {
   const clean = rawName
@@ -209,20 +210,40 @@ export function parseLatexZipBuffer(
     throw new Error('No .tex files were found inside this ZIP archive.');
   }
 
-  const imageEntry = unwrapped.find(
-    (e) => e.isImage && e.bytes.length <= MAX_IMAGE_BYTES,
-  );
-  let photoDataUrl: string | undefined;
-  if (imageEntry) {
-    const ext = imageEntry.path.slice(imageEntry.path.lastIndexOf('.')).toLowerCase();
+  const imageAssetFiles: ProjectFile[] = [];
+  let cumulativeImageBytes = 0;
+  let exactAvatarUrl: string | undefined;
+  let portraitCandidateUrl: string | undefined;
+
+  for (const entry of unwrapped) {
+    if (!entry.isImage || entry.bytes.length > MAX_IMAGE_BYTES) continue;
+    if (cumulativeImageBytes + entry.bytes.length > MAX_TOTAL_IMAGE_BYTES) continue;
+    const dotIdx = entry.path.lastIndexOf('.');
+    const ext = dotIdx >= 0 ? entry.path.slice(dotIdx).toLowerCase() : '';
     const mime = IMAGE_EXT_TO_MIME[ext];
-    if (mime) {
-      photoDataUrl = `data:${mime};base64,${imageEntry.bytes.toString('base64')}`;
+    if (!mime) continue;
+
+    cumulativeImageBytes += entry.bytes.length;
+    const dataUrl = `data:${mime};base64,${entry.bytes.toString('base64')}`;
+    imageAssetFiles.push({ path: entry.path, content: dataUrl });
+    const baseName = entry.path.split('/').pop() ?? entry.path;
+    if (!exactAvatarUrl && /^avatar\.(png|jpe?g|webp)$/i.test(baseName)) {
+      exactAvatarUrl = dataUrl;
+    } else if (
+      !portraitCandidateUrl &&
+      /(?:^|\/|_|-)(?:avatar|portrait|headshot|profile[_-]?(?:photo|pic|img)|photo)(?:[_.-]|$)/i.test(
+        entry.path,
+      )
+    ) {
+      portraitCandidateUrl = dataUrl;
     }
   }
 
+  const photoDataUrl = exactAvatarUrl ?? portraitCandidateUrl;
+  const allProjectFiles: ProjectFile[] = [...textFiles, ...imageAssetFiles];
+
   const folderSet = new Set<string>(['sections']);
-  for (const file of textFiles) {
+  for (const file of allProjectFiles) {
     const slash = file.path.lastIndexOf('/');
     if (slash > 0) {
       folderSet.add(file.path.slice(0, slash));
@@ -230,18 +251,26 @@ export function parseLatexZipBuffer(
   }
 
   const entryFile = selectEntryFilePath(textFiles);
-  const documentKind = resolveDocumentKindFromEntryFile(entryFile);
   const rawTitle = archiveFileName
     .replace(/\.zip$/i, '')
     .replace(/[^a-zA-Z0-9 _-]+/g, ' ')
     .trim();
+  const combinedTexSample = textFiles
+    .filter((f) => /\.tex$/i.test(f.path))
+    .map((f) => f.content)
+    .join('\n');
+  const documentKind = inferDocumentKind({
+    entryFile,
+    title: rawTitle,
+    latexContent: combinedTexSample,
+  });
 
   return {
     title: rawTitle || (documentKind === 'cover-letter' ? 'Imported_Cover_Letter' : 'Imported_LaTeX_Project'),
     entryFile,
     documentKind,
     folders: Array.from(folderSet),
-    files: textFiles,
+    files: allProjectFiles,
     ...(photoDataUrl ? { photoDataUrl } : {}),
   };
 }

@@ -13,6 +13,7 @@ const {
   buildPasswordResetOtpEmailMessage,
 } = await import('../src/services/authMailService.js');
 const { defaultLoginRateLimiter } = await import('../src/services/authRateLimitService.js');
+const { extractAvatarUrlFromAuthInput } = await import('../src/middleware/auth.js');
 
 async function withTestServer(fn: (baseUrl: string) => Promise<void>) {
   const app = createApp();
@@ -120,4 +121,30 @@ test('authMailService builds genuine confirmation link and password reset OTP MI
   assert.match(otpMsg.rawMime, /Date:/);
   assert.match(otpMsg.rawMime, /Message-ID:/);
   assert.match(otpMsg.rawMime, /482910/);
+});
+
+test('extractAvatarUrlFromAuthInput extracts verified http/https avatar from user_metadata or Google identities', () => {
+  assert.equal(
+    extractAvatarUrlFromAuthInput({
+      user_metadata: { avatar_url: 'https://lh3.googleusercontent.com/a/avatar-123=s96-c' },
+    }),
+    'https://lh3.googleusercontent.com/a/avatar-123=s96-c',
+  );
+
+  assert.equal(
+    extractAvatarUrlFromAuthInput({
+      identities: [
+        { provider: 'email', identity_data: {} },
+        { provider: 'google', identity_data: { picture: 'https://lh3.googleusercontent.com/a/pic-456' } },
+      ],
+    }),
+    'https://lh3.googleusercontent.com/a/pic-456',
+  );
+
+  assert.equal(
+    extractAvatarUrlFromAuthInput({
+      user_metadata: { avatar_url: 'javascript:alert(1)' },
+    }),
+    undefined,
+  );
 });

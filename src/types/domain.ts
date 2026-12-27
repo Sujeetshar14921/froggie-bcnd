@@ -11,6 +11,7 @@ export interface AuthUser {
   id: string;
   name: string;
   email: string;
+  avatarUrl?: string;
   provider: AuthProviderType;
   role?: UserRole;
   preferences?: {
@@ -62,17 +63,65 @@ export function resolveDocumentKindFromEntryFile(entryFile?: string | null): Doc
   if (ENTRY_FILE_TO_DOCUMENT_TYPE[base]) {
     return ENTRY_FILE_TO_DOCUMENT_TYPE[base];
   }
-  if (/^cover[-_ ]?letter\.tex$/i.test(base)) {
+  if (/cover[-_ ]?letter|coverletter|^(?:cover|letter)\.tex$/i.test(base)) {
     return 'cover-letter';
   }
-  if (/^(?:resume|cv)\.tex$/i.test(base)) {
+  if (/(?:^|[-_ ])(?:resume|cv)(?:[-_ .]|$)/i.test(base)) {
     return 'resume';
   }
-  if (/^certificate\.tex$/i.test(base)) {
+  if (/certificate/i.test(base)) {
     return 'certificate';
   }
   const stem = base.replace(/\.(tex|cls|sty|bib)$/i, '').trim();
   return stem || 'resume';
+}
+
+export function inferDocumentKind(options: {
+  entryFile?: string | null;
+  title?: string | null;
+  latexContent?: string | null;
+  storedKind?: string | null;
+}): DocumentKind {
+  const fileKind = resolveDocumentKindFromEntryFile(options.entryFile);
+  if (fileKind === 'resume' || fileKind === 'cover-letter' || fileKind === 'certificate') {
+    return fileKind;
+  }
+
+  const title = (options.title ?? '').trim();
+  if (/cover[-_ ]?letter|coverletter|\bletter\b/i.test(title)) {
+    return 'cover-letter';
+  }
+  if (/\b(?:resume|cv)\b|_[cv]|resume_|_resume/i.test(title)) {
+    return 'resume';
+  }
+  if (/\bcertificate\b/i.test(title)) {
+    return 'certificate';
+  }
+
+  const content = (options.latexContent ?? '').slice(0, 12000);
+  if (
+    /\\documentclass(?:\[[^\]]*\])?\{(?:letter|moderncvletter|scrlttr2)\}|\\begin\{letter\}|\\opening\{|\\makelettertitle|\\recipient\{/i.test(
+      content,
+    ) ||
+    (/\b(?:Dear\s+Hiring|To\s+Whom\s+It\s+May\s+Concern|Sincerely,)\b/i.test(content) &&
+      !/\\section\*?\{(?:Work\s+)?(?:Experience|Education|Skills|Projects)\}/i.test(content))
+  ) {
+    return 'cover-letter';
+  }
+  if (
+    /\\section\*?\{(?:Summary|Objective|Experience|Work\s+Experience|Education|Projects|Skills|Technical\s+Skills|Certifications)\}|\\resumeSubheading|\\cventry|\\cvitem|\\makecvtitle/i.test(
+      content,
+    )
+  ) {
+    return 'resume';
+  }
+
+  const stored = (options.storedKind ?? '').trim().toLowerCase();
+  if (stored === 'resume' || stored === 'cover-letter' || stored === 'certificate') {
+    return stored;
+  }
+
+  return fileKind;
 }
 
 export interface ResumeFormValues {
@@ -364,6 +413,8 @@ export interface GrowthAnalyticsSnapshot {
   practicedToday: boolean;
   todayActionsCount: number;
   dailyGoalActions: number;
+  totalActiveDays?: number;
+  totalActionsCount?: number;
   resumeInitialAvgScore: number;
   resumeCurrentAvgScore: number;
   resumeFixesAppliedCount: number;
@@ -372,5 +423,6 @@ export interface GrowthAnalyticsSnapshot {
   interviewCurrentAvgPct: number;
   averageIntegrityPct: number;
   last7Days: DailyPracticeDay[];
+  activityHistory?: DailyPracticeDay[];
   recentSessions: InterviewSessionSummary[];
 }

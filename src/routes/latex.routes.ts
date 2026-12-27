@@ -37,14 +37,54 @@ function validateLatexDiagnostics(source: string, entryLabel = RESUME_ENTRY_FILE
   }
 
   const stack: Array<{ line: number; context: string }> = [];
+  let skippedBlock: 'iffalse' | 'verbatim' | 'comment' | null = null;
   for (let i = startLine; i < lines.length; i += 1) {
     const line = lines[i];
+    const cleanLine = line.replace(/(?<!\\)%.*$/, '');
+    if (skippedBlock === 'iffalse') {
+      if (/\\fi(?![a-zA-Z])/.test(cleanLine)) skippedBlock = null;
+      continue;
+    }
+    if (skippedBlock === 'verbatim') {
+      if (/\\end\{verbatim\*?\}/.test(cleanLine)) skippedBlock = null;
+      continue;
+    }
+    if (skippedBlock === 'comment') {
+      if (/\\end\{comment\}/.test(cleanLine)) skippedBlock = null;
+      continue;
+    }
+    if (/^\s*\\iffalse(?![a-zA-Z])/.test(cleanLine) && !/\\fi(?![a-zA-Z])/.test(cleanLine)) {
+      skippedBlock = 'iffalse';
+      continue;
+    }
+    if (/\\begin\{verbatim\*?\}/.test(cleanLine) && !/\\end\{verbatim\*?\}/.test(cleanLine)) {
+      skippedBlock = 'verbatim';
+      continue;
+    }
+    if (/\\begin\{comment\}/.test(cleanLine) && !/\\end\{comment\}/.test(cleanLine)) {
+      skippedBlock = 'comment';
+      continue;
+    }
+
     for (let c = 0; c < line.length; c += 1) {
+      if (line.startsWith('\\verb', c) && c + 5 < line.length && !/[a-zA-Z]/.test(line[c + 5])) {
+        const delim = line[c + 5];
+        const endVerb = line.indexOf(delim, c + 6);
+        if (endVerb > c + 5) {
+          c = endVerb;
+          continue;
+        }
+      }
       const ch = line[c];
       let slashCount = 0;
       for (let k = c - 1; k >= 0 && line[k] === '\\'; k -= 1) slashCount += 1;
       if (slashCount % 2 === 1) continue;
-      if (ch === '%') break;
+      if (ch === '%') {
+        if (/\\(?:href|url|nolinkurl)(?:\[[^\]]*\])?\{[^}]*$/.test(line.slice(0, c))) {
+          continue;
+        }
+        break;
+      }
       if (ch === '{') {
         stack.push({ line: i + 1, context: line.trim() });
       } else if (ch === '}') {

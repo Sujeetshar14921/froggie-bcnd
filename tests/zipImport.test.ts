@@ -176,3 +176,112 @@ test('parseLatexZipBuffer rejects invalid buffers and skips path-traversal entri
   assert.equal(parsedTemplate.files.length, 1);
   assert.equal(parsedTemplate.photoDataUrl, undefined);
 });
+
+test('parseLatexZipBuffer preserves multiple small images, Overleaf .cls, and selects portrait photo', () => {
+  const smallPng = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
+  const smallJpg = Buffer.from('ffd8ffe000104a464946000101', 'hex');
+  const overleafZip = buildZipBuffer([
+    {
+      name: 'overleaf-cv/main.tex',
+      content:
+        '\\documentclass{mycv}\n\\begin{document}\n\\includegraphics{assets/logo.png}\n\\input{sections/exp}\n\\end{document}',
+      method: 8,
+    },
+    {
+      name: 'overleaf-cv/mycv.cls',
+      content: '\\newcommand{\\badge}[1]{\\textbf{#1}}',
+      method: 8,
+    },
+    {
+      name: 'overleaf-cv/sections/exp.tex',
+      content: '\\section{Experience}\n\\badge{Lead} \\href{https://example.com}{Site}',
+      method: 8,
+    },
+    {
+      name: 'overleaf-cv/assets/logo.png',
+      content: smallPng,
+      method: 0,
+    },
+    {
+      name: 'overleaf-cv/images/profile_photo.jpg',
+      content: smallJpg,
+      method: 0,
+    },
+  ]);
+
+  const parsed = parseLatexZipBuffer(overleafZip, 'Overleaf_CV.zip');
+  assert.equal(parsed.entryFile, 'main.tex');
+  assert.ok(parsed.files.some((f) => f.path === 'mycv.cls'));
+  assert.ok(parsed.files.some((f) => f.path === 'assets/logo.png' && f.content.startsWith('data:image/png;base64,')));
+  assert.ok(parsed.files.some((f) => f.path === 'images/profile_photo.jpg' && f.content.startsWith('data:image/jpeg;base64,')));
+  assert.ok(parsed.photoDataUrl?.startsWith('data:image/jpeg;base64,'));
+  assert.ok(parsed.folders.includes('assets'));
+  assert.ok(parsed.folders.includes('images'));
+});
+
+test('parseLatexZipBuffer selects avatar.jpg/png as profile photo and leaves non-avatar images for manual reference', () => {
+  const pngA = Buffer.from('89504e470d0a1a0a0000000d4948445201', 'hex');
+  const jpgB = Buffer.from('ffd8ffe000104a464946000102', 'hex');
+
+  const withAvatarZip = buildZipBuffer([
+    {
+      name: 'resume.tex',
+      content: '\\documentclass{article}\n\\begin{document}\n\\includegraphics{logo.png}\n\\end{document}',
+      method: 8,
+    },
+    { name: 'assets/logo.png', content: pngA, method: 0 },
+    { name: 'images/profile_photo.jpg', content: jpgB, method: 0 },
+    { name: 'avatar.png', content: pngA, method: 0 },
+  ]);
+  const withAvatar = parseLatexZipBuffer(withAvatarZip, 'Avatar_Test.zip');
+  assert.ok(withAvatar.photoDataUrl?.startsWith('data:image/png;base64,'));
+  assert.equal(withAvatar.files.filter((f) => f.content.startsWith('data:image/')).length, 3);
+
+  const manualOnlyZip = buildZipBuffer([
+    {
+      name: 'resume.tex',
+      content: '\\documentclass{article}\n\\begin{document}\n\\includegraphics{signature.png}\n\\end{document}',
+      method: 8,
+    },
+    { name: 'signature.png', content: pngA, method: 0 },
+    { name: 'company_badge.jpg', content: jpgB, method: 0 },
+  ]);
+  const manualOnly = parseLatexZipBuffer(manualOnlyZip, 'Manual_Images.zip');
+  assert.equal(manualOnly.photoDataUrl, undefined);
+  assert.ok(manualOnly.files.some((f) => f.path === 'signature.png'));
+  assert.ok(manualOnly.files.some((f) => f.path === 'company_badge.jpg'));
+});
+
+test('parseLatexZipBuffer infers resume vs cover-letter when main.tex is used with archive name or LaTeX macros', () => {
+  const resumeMainZip = buildZipBuffer([
+    {
+      name: 'main.tex',
+      content: '\\documentclass{article}\n\\begin{document}\n\\section{Experience}\nEngineer\n\\end{document}',
+      method: 8,
+    },
+  ]);
+  const parsedResume = parseLatexZipBuffer(resumeMainZip, 'Ravi_Resume_2026.zip');
+  assert.equal(parsedResume.entryFile, 'main.tex');
+  assert.equal(parsedResume.documentKind, 'resume');
+
+  const coverMainZip = buildZipBuffer([
+    {
+      name: 'main.tex',
+      content: '\\documentclass{letter}\n\\begin{document}\n\\opening{Dear Hiring Manager,}\nHello\n\\end{document}',
+      method: 8,
+    },
+  ]);
+  const parsedCover = parseLatexZipBuffer(coverMainZip, 'Application_Package.zip');
+  assert.equal(parsedCover.entryFile, 'main.tex');
+  assert.equal(parsedCover.documentKind, 'cover-letter');
+
+  const coverNamedZip = buildZipBuffer([
+    {
+      name: 'main.tex',
+      content: '\\documentclass{article}\n\\begin{document}\nHi Team\n\\end{document}',
+      method: 8,
+    },
+  ]);
+  const parsedNamedCover = parseLatexZipBuffer(coverNamedZip, 'My_Cover_Letter.zip');
+  assert.equal(parsedNamedCover.documentKind, 'cover-letter');
+});

@@ -1,8 +1,9 @@
 import { getSupabaseAdmin } from '../lib/supabase.js';
 import { AppError } from '../middleware/errorHandler.js';
 import {
+  inferDocumentKind,
+  type ProjectFile,
   RESUME_ENTRY_FILE,
-  resolveDocumentKindFromEntryFile,
   type ResumeDocument,
   type ResumeFormValues,
   type SectionId,
@@ -65,10 +66,17 @@ const EMPTY_DATA: ResumeFormValues = {
 export function mapRowToResumeDocument(row: ResumeRow): ResumeDocument {
   const rawData = (row.data && typeof row.data === 'object' ? row.data : {}) as Partial<ResumeFormValues>;
   const entryFile = row.entry_file || RESUME_ENTRY_FILE;
+  const rawFiles = Array.isArray(row.files) ? (row.files as ProjectFile[]) : [];
+  const sampleLatex = rawFiles.map((f) => f.content ?? '').join('\n');
   return {
     id: row.id,
     title: row.title,
-    documentKind: resolveDocumentKindFromEntryFile(entryFile),
+    documentKind: inferDocumentKind({
+      entryFile,
+      title: row.title,
+      latexContent: sampleLatex,
+      storedKind: row.document_kind,
+    }),
     ...(row.linked_resume_id ? { linkedResumeId: row.linked_resume_id } : {}),
     ...(row.parent_resume_id ? { parentResumeId: row.parent_resume_id } : {}),
     ...(row.tailored_for_role ? { tailoredForRole: row.tailored_for_role } : {}),

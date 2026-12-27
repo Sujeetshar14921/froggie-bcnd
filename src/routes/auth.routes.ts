@@ -2,7 +2,7 @@ import { Router, type Request } from 'express';
 import { z } from 'zod';
 import { env } from '../config/env.js';
 import { createSupabaseAnonClient, createSupabaseUserClient, getSupabaseAdmin } from '../lib/supabase.js';
-import { loadOrCreateUserProfile, requireAuth } from '../middleware/auth.js';
+import { loadOrCreateUserProfile, requireAuth, type AuthIdentityLike } from '../middleware/auth.js';
 import { AppError, asyncHandler } from '../middleware/errorHandler.js';
 import { authEndpointLimiter, createSlidingWindowLimiter } from '../middleware/rateLimiter.js';
 import {
@@ -226,6 +226,7 @@ authRouter.post(
       email: data.user.email,
       app_metadata: data.user.app_metadata,
       user_metadata: data.user.user_metadata,
+      identities: data.user.identities as AuthIdentityLike[] | undefined,
     });
 
     await writeAuthAuditLog({
@@ -442,6 +443,7 @@ authRouter.post(
       confirmed_at?: string | null;
       app_metadata?: Record<string, unknown>;
       user_metadata?: Record<string, unknown>;
+      identities?: AuthIdentityLike[];
     } | null = null;
 
     if (parsed.tokenHash) {
@@ -482,6 +484,7 @@ authRouter.post(
       email: verifiedUser.email,
       app_metadata: { ...verifiedUser.app_metadata, provider: 'email' },
       user_metadata: verifiedUser.user_metadata,
+      identities: verifiedUser.identities,
     });
 
     await writeAuthAuditLog({
@@ -633,6 +636,7 @@ authRouter.post(
         provider: hasGoogleIdentity ? 'google' : String(userData.user.app_metadata?.provider ?? 'email'),
       },
       user_metadata: userData.user.user_metadata,
+      identities: userData.user.identities as AuthIdentityLike[] | undefined,
     });
 
     await writeAuthAuditLog({
@@ -674,6 +678,7 @@ authRouter.post(
       email: data.user.email,
       app_metadata: data.user.app_metadata,
       user_metadata: data.user.user_metadata,
+      identities: data.user.identities as AuthIdentityLike[] | undefined,
     });
 
     res.json({
@@ -861,16 +866,24 @@ authRouter.patch(
   requireAuth,
   asyncHandler(async (req, res) => {
     const parsed = preferencesSchema.parse(req.body);
+    const supabase = getSupabaseAdmin();
+    const { data: existingRow } = await supabase
+      .from('profiles')
+      .select('preferences')
+      .eq('id', req.auth!.user.id)
+      .maybeSingle();
+
+    const storedPrefs = (existingRow?.preferences as Record<string, unknown> | null) ?? {};
     const currentPrefs = req.auth!.user.preferences ?? {
-      theme: 'light',
+      theme: 'light' as const,
       emailNotifications: true,
     };
     const nextPrefs = {
+      ...storedPrefs,
       ...currentPrefs,
       ...parsed,
     };
 
-    const supabase = getSupabaseAdmin();
     const { error } = await supabase
       .from('profiles')
       .update({
@@ -886,7 +899,13 @@ authRouter.patch(
     res.json({
       user: {
         ...req.auth!.user,
-        preferences: nextPrefs,
+        preferences: {
+          theme: nextPrefs.theme === 'dark' ? 'dark' : 'light',
+          emailNotifications:
+            typeof nextPrefs.emailNotifications === 'boolean'
+              ? nextPrefs.emailNotifications
+              : true,
+        },
       },
     });
   }),

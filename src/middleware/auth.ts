@@ -16,11 +16,58 @@ declare global {
   }
 }
 
+export interface AuthIdentityLike {
+  provider?: string;
+  identity_data?: Record<string, unknown>;
+}
+
+function normalizeHttpAvatarUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 1024) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+export function extractAvatarUrlFromAuthInput(authUserInput: {
+  user_metadata?: Record<string, unknown>;
+  identities?: AuthIdentityLike[];
+}): string | undefined {
+  const fromMeta =
+    normalizeHttpAvatarUrl(authUserInput.user_metadata?.avatar_url) ??
+    normalizeHttpAvatarUrl(authUserInput.user_metadata?.picture) ??
+    normalizeHttpAvatarUrl(authUserInput.user_metadata?.photo_url);
+  if (fromMeta) return fromMeta;
+
+  const identities = Array.isArray(authUserInput.identities) ? authUserInput.identities : [];
+  const prioritized = [
+    ...identities.filter((it) => it?.provider === 'google'),
+    ...identities.filter((it) => it?.provider !== 'google'),
+  ];
+  for (const identity of prioritized) {
+    const idData = identity?.identity_data;
+    const fromId =
+      normalizeHttpAvatarUrl(idData?.avatar_url) ??
+      normalizeHttpAvatarUrl(idData?.picture) ??
+      normalizeHttpAvatarUrl(idData?.photo_url);
+    if (fromId) return fromId;
+  }
+  return undefined;
+}
+
 export async function loadOrCreateUserProfile(authUserInput: {
   id: string;
   email?: string | null;
   app_metadata?: Record<string, unknown>;
   user_metadata?: Record<string, unknown>;
+  identities?: AuthIdentityLike[];
 }): Promise<AuthUser> {
   const supabase = getSupabaseAdmin();
   const { data: existing } = await supabase
@@ -38,20 +85,49 @@ export async function loadOrCreateUserProfile(authUserInput: {
         authUserInput.user_metadata?.name ??
         (fallbackEmail.split('@')[0] || 'Froggie User'),
     ).trim() || 'Froggie User';
+  const metadataAvatarUrl = extractAvatarUrlFromAuthInput(authUserInput);
 
   if (existing) {
+    const rawPrefs = (existing.preferences as Record<string, unknown> | null) ?? {};
+    const storedAvatarUrl =
+      normalizeHttpAvatarUrl(rawPrefs.avatarUrl) ??
+      normalizeHttpAvatarUrl(rawPrefs.avatar_url);
+    const effectiveAvatarUrl = metadataAvatarUrl ?? storedAvatarUrl;
+
+    if (metadataAvatarUrl && metadataAvatarUrl !== storedAvatarUrl) {
+      await supabase
+        .from('profiles')
+        .update({
+          preferences: { ...rawPrefs, avatarUrl: metadataAvatarUrl },
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', existing.id as string)
+        .then(
+          () => {},
+          () => {},
+        );
+    }
+
     return {
       id: existing.id as string,
       name: (existing.full_name as string) || fallbackName,
       email: (existing.email as string) || fallbackEmail,
+      ...(effectiveAvatarUrl ? { avatarUrl: effectiveAvatarUrl } : {}),
       provider: existing.auth_provider === 'google' ? 'google' : 'email',
       role: existing.role === 'admin' ? 'admin' : 'user',
-      preferences: (existing.preferences as AuthUser['preferences']) ?? {
-        theme: 'light',
-        emailNotifications: true,
+      preferences: {
+        theme: rawPrefs.theme === 'dark' ? 'dark' : 'light',
+        emailNotifications:
+          typeof rawPrefs.emailNotifications === 'boolean' ? rawPrefs.emailNotifications : true,
       },
     };
   }
+
+  const initialPreferences = {
+    theme: 'light' as const,
+    emailNotifications: true,
+    ...(metadataAvatarUrl ? { avatarUrl: metadataAvatarUrl } : {}),
+  };
 
   const { data: inserted, error } = await supabase
     .from('profiles')
@@ -61,6 +137,7 @@ export async function loadOrCreateUserProfile(authUserInput: {
         full_name: fallbackName,
         email: fallbackEmail,
         auth_provider: fallbackProvider,
+        preferences: initialPreferences,
       },
       { onConflict: 'id' },
     )
@@ -72,20 +149,31 @@ export async function loadOrCreateUserProfile(authUserInput: {
       id: authUserInput.id,
       name: fallbackName,
       email: fallbackEmail,
+      ...(metadataAvatarUrl ? { avatarUrl: metadataAvatarUrl } : {}),
       provider: fallbackProvider,
       role: 'user',
     };
   }
 
+  const insertedPrefs = (inserted.preferences as Record<string, unknown> | null) ?? {};
+  const finalAvatarUrl =
+    metadataAvatarUrl ??
+    normalizeHttpAvatarUrl(insertedPrefs.avatarUrl) ??
+    normalizeHttpAvatarUrl(insertedPrefs.avatar_url);
+
   return {
     id: inserted.id as string,
     name: (inserted.full_name as string) || fallbackName,
     email: (inserted.email as string) || fallbackEmail,
+    ...(finalAvatarUrl ? { avatarUrl: finalAvatarUrl } : {}),
     provider: inserted.auth_provider === 'google' ? 'google' : 'email',
     role: inserted.role === 'admin' ? 'admin' : 'user',
-    preferences: (inserted.preferences as AuthUser['preferences']) ?? {
-      theme: 'light',
-      emailNotifications: true,
+    preferences: {
+      theme: insertedPrefs.theme === 'dark' ? 'dark' : 'light',
+      emailNotifications:
+        typeof insertedPrefs.emailNotifications === 'boolean'
+          ? insertedPrefs.emailNotifications
+          : true,
     },
   };
 }
@@ -115,6 +203,7 @@ export const requireAuth = asyncHandler(async (req: Request, _res: Response, nex
     email: data.user.email,
     app_metadata: data.user.app_metadata,
     user_metadata: data.user.user_metadata,
+    identities: data.user.identities as AuthIdentityLike[] | undefined,
   });
 
   req.auth = {
@@ -140,6 +229,7 @@ export const optionalAuth = asyncHandler(async (req: Request, _res: Response, ne
         email: data.user.email,
         app_metadata: data.user.app_metadata,
         user_metadata: data.user.user_metadata,
+        identities: data.user.identities as AuthIdentityLike[] | undefined,
       });
       req.auth = { user: profile, accessToken: token };
     }
