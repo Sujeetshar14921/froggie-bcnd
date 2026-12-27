@@ -33,6 +33,7 @@ export function createSupabaseAnonClient(): SupabaseClient {
   }
   return createClient(env.SUPABASE_URL, env.SUPABASE_ANON_KEY, {
     auth: {
+      flowType: 'implicit',
       autoRefreshToken: false,
       persistSession: false,
     },

@@ -8,6 +8,10 @@ process.env.SUPABASE_ANON_KEY = '';
 process.env.SUPABASE_SERVICE_ROLE_KEY = '';
 
 const { createApp } = await import('../src/app.js');
+const {
+  buildConfirmationEmailMessage,
+  buildPasswordResetOtpEmailMessage,
+} = await import('../src/services/authMailService.js');
 const { defaultLoginRateLimiter } = await import('../src/services/authRateLimitService.js');
 
 async function withTestServer(fn: (baseUrl: string) => Promise<void>) {
@@ -67,5 +71,53 @@ test('HTTP routes enforce auth, return health, and enforce 429 login lockout', a
     assert.equal(loginJson.rateLimit.isBlocked, true);
 
     await defaultLoginRateLimiter.clearOnSuccess(email, ip);
+
+    // Google OAuth URL reports 503 SUPABASE_NOT_CONFIGURED cleanly when Supabase env is unset
+    const googleUrlRes = await fetch(`${baseUrl}/api/auth/google/url?redirect=%2Fdashboard`);
+    assert.equal(googleUrlRes.status, 503);
+    const googleUrlJson = (await googleUrlRes.json()) as { error: string };
+    assert.equal(googleUrlJson.error, 'SUPABASE_NOT_CONFIGURED');
+
+    // OAuth callback rejects empty payloads with 400 VALIDATION_ERROR
+    const oauthRes = await fetch(`${baseUrl}/api/auth/oauth/callback`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    assert.equal(oauthRes.status, 400);
+    const oauthJson = (await oauthRes.json()) as { error: string };
+    assert.equal(oauthJson.error, 'VALIDATION_ERROR');
+
+    // Reset password validates missing recovery token or email+code
+    const resetRes = await fetch(`${baseUrl}/api/auth/reset-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ newPassword: 'ValidPassword123' }),
+    });
+    assert.equal(resetRes.status, 400);
+    const resetJson = (await resetRes.json()) as { error: string };
+    assert.equal(resetJson.error, 'VALIDATION_ERROR');
   });
+});
+
+test('authMailService builds genuine confirmation link and password reset OTP MIME messages', () => {
+  const confirmMsg = buildConfirmationEmailMessage('auth@froggie.site', {
+    toEmail: 'user@gmail.com',
+    fullName: 'Aarav',
+    confirmationUrl: 'https://example.supabase.co/auth/v1/verify?token=abc&type=signup',
+  });
+  assert.match(confirmMsg.rawMime, /Date:/);
+  assert.match(confirmMsg.rawMime, /Message-ID:/);
+  assert.match(confirmMsg.rawMime, /https:\/\/example\.supabase\.co\/auth\/v1\/verify\?token=abc&amp;type=signup/);
+
+  const otpMsg = buildPasswordResetOtpEmailMessage('auth@froggie.site', {
+    toEmail: 'user@gmail.com',
+    fullName: 'Aarav',
+    otpCode: '482910',
+    resetUrl: 'https://example.supabase.co/auth/v1/verify?token=xyz&type=recovery',
+  });
+  assert.match(otpMsg.subject, /482910/);
+  assert.match(otpMsg.rawMime, /Date:/);
+  assert.match(otpMsg.rawMime, /Message-ID:/);
+  assert.match(otpMsg.rawMime, /482910/);
 });

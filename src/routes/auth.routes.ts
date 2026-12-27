@@ -1,11 +1,10 @@
-import { Router } from 'express';
+import { Router, type Request } from 'express';
 import { z } from 'zod';
 import { env } from '../config/env.js';
 import { createSupabaseAnonClient, createSupabaseUserClient, getSupabaseAdmin } from '../lib/supabase.js';
 import { loadOrCreateUserProfile, requireAuth } from '../middleware/auth.js';
 import { AppError, asyncHandler } from '../middleware/errorHandler.js';
 import { authEndpointLimiter, createSlidingWindowLimiter } from '../middleware/rateLimiter.js';
-import { sendConfirmationEmailViaSmtp } from '../services/authMailService.js';
 import {
   defaultLoginRateLimiter,
   formatLockoutDuration,
@@ -257,121 +256,96 @@ authRouter.post(
     const fullName = parsed.fullName.trim();
     const ip = getClientIp(req);
     const userAgent = req.get('user-agent') ?? '';
-    const emailRedirectTo = `${env.appPublicUrl}/auth/callback?type=signup&next=/login`;
+    const emailRedirectTo = `${resolveAppCallbackOrigin(req)}/auth/callback?type=signup&next=/login`;
 
-    let createdUserId = '';
-    let appMeta: Record<string, unknown> | undefined;
+    const supabaseAdmin = getSupabaseAdmin();
+    const { data: existingProfile } = await supabaseAdmin
+      .from('profiles')
+      .select('id')
+      .eq('email', normalizedEmail)
+      .maybeSingle();
 
-    if (env.isGmailSmtpConfigured) {
-      const supabaseAdmin = getSupabaseAdmin();
-      const { data: linkData, error: linkErr } = await supabaseAdmin.auth.admin.generateLink({
-        type: 'signup',
-        email: normalizedEmail,
-        password: parsed.password,
-        options: {
-          data: { full_name: fullName },
-          redirectTo: emailRedirectTo,
-        },
-      });
-
-      if (linkErr || !linkData?.user || !linkData?.properties?.action_link) {
-        const msg = linkErr?.message ?? 'Unable to create account.';
-        const isConflict = /already|registered|exists/i.test(msg);
-        await writeAuthAuditLog({
-          email: normalizedEmail,
-          ipAddress: ip,
-          userAgent,
-          eventType: 'signup_failed',
-          detail: msg,
-        });
-        throw new AppError(
-          isConflict ? 409 : 400,
-          isConflict ? 'EMAIL_EXISTS' : 'SIGNUP_FAILED',
-          isConflict
-            ? 'An account with this email already exists. Log in or resend confirmation.'
-            : msg,
-        );
-      }
-
-      try {
-        await sendConfirmationEmailViaSmtp({
-          toEmail: normalizedEmail,
-          fullName,
-          confirmationUrl: linkData.properties.action_link,
-        });
-      } catch (smtpErr) {
-        await supabaseAdmin.auth.admin.deleteUser(linkData.user.id).catch(() => {});
-        throw new AppError(
-          502,
-          'SMTP_SEND_FAILED',
-          smtpErr instanceof Error
-            ? `Failed to send confirmation email: ${smtpErr.message}`
-            : 'Unable to send confirmation email right now.',
-        );
-      }
-
-      createdUserId = linkData.user.id;
-      appMeta = linkData.user.app_metadata;
-    } else {
-      const supabaseAnon = createSupabaseAnonClient();
-      const { data, error } = await supabaseAnon.auth.signUp({
-        email: normalizedEmail,
-        password: parsed.password,
-        options: {
-          data: { full_name: fullName },
-          emailRedirectTo,
-        },
-      });
-
-      if (error) {
-        await writeAuthAuditLog({
-          email: normalizedEmail,
-          ipAddress: ip,
-          userAgent,
-          eventType: 'signup_failed',
-          detail: error.message,
-        });
-        const isConflict = /already|registered|exists/i.test(error.message);
-        throw new AppError(
-          isConflict ? 409 : 400,
-          isConflict ? 'EMAIL_EXISTS' : 'SIGNUP_FAILED',
-          isConflict
-            ? 'An account with this email already exists. Log in or use Google Sign-In.'
-            : error.message,
-        );
-      }
-
-      if (!data.user) {
-        throw new AppError(400, 'SIGNUP_FAILED', 'Unable to create user account.');
-      }
-
-      if (Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+    if (existingProfile?.id) {
+      const { data: existingAuthUser } = await supabaseAdmin.auth.admin.getUserById(
+        String(existingProfile.id),
+      );
+      if (existingAuthUser?.user?.email_confirmed_at || existingAuthUser?.user?.confirmed_at) {
         throw new AppError(
           409,
           'EMAIL_EXISTS',
-          'An account with this email already exists. Log in or confirm your email from your inbox.',
+          'An account with this email already exists. Log in or use Google Sign-In.',
         );
       }
+    }
 
-      // Guard against Supabase "Confirm email = OFF" bypass: force verification required
-      if (data.session || data.user.email_confirmed_at) {
-        const supabaseAdmin = getSupabaseAdmin();
-        await supabaseAdmin.auth.admin.deleteUser(data.user.id).catch(() => {});
+    const supabaseAnon = createSupabaseAnonClient();
+    const { data, error } = await supabaseAnon.auth.signUp({
+      email: normalizedEmail,
+      password: parsed.password,
+      options: {
+        data: { full_name: fullName },
+        emailRedirectTo,
+      },
+    });
+
+    if (error) {
+      await writeAuthAuditLog({
+        email: normalizedEmail,
+        ipAddress: ip,
+        userAgent,
+        eventType: 'signup_failed',
+        detail: error.message,
+      });
+      if (/rate limit/i.test(error.message)) {
         throw new AppError(
-          503,
-          'EMAIL_VERIFICATION_UNCONFIGURED',
-          'Email confirmation is disabled on Supabase Auth and Gmail SMTP is not set. Enable "Confirm email" in Supabase Auth -> Providers -> Email or set GMAIL_SMTP_USER & GMAIL_SMTP_APP_PASSWORD.',
+          429,
+          'SIGNUP_RATE_LIMIT',
+          'Email rate limit reached on Supabase Auth. Please wait a few minutes and try again.',
         );
       }
+      if (/error sending/i.test(error.message)) {
+        throw new AppError(
+          502,
+          'EMAIL_SEND_FAILED',
+          'Supabase could not send the confirmation email. Check Supabase Dashboard -> Authentication -> Emails -> SMTP Settings and Logs -> Auth Logs.',
+        );
+      }
+      const isConflict = /already|registered|exists/i.test(error.message);
+      throw new AppError(
+        isConflict ? 409 : 400,
+        isConflict ? 'EMAIL_EXISTS' : 'SIGNUP_FAILED',
+        isConflict
+          ? 'An account with this email already exists. Log in or use Google Sign-In.'
+          : error.message,
+      );
+    }
 
-      createdUserId = data.user.id;
-      appMeta = data.user.app_metadata;
+    if (!data.user) {
+      throw new AppError(400, 'SIGNUP_FAILED', 'Unable to create user account.');
+    }
+
+    if (Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+      throw new AppError(
+        409,
+        'EMAIL_EXISTS',
+        'An account with this email already exists. Log in or confirm your email from your inbox.',
+      );
+    }
+
+    // Guard against Supabase "Confirm email = OFF" bypass: force verification required
+    if (data.session || data.user.email_confirmed_at) {
+      await supabaseAdmin.auth.admin.deleteUser(data.user.id).catch(() => {});
+      throw new AppError(
+        503,
+        'EMAIL_VERIFICATION_UNCONFIGURED',
+        'Email confirmation is disabled on Supabase Auth. Enable "Confirm email" in Supabase Auth -> Providers -> Email.',
+      );
     }
 
     const profile = await loadOrCreateUserProfile({
-      id: createdUserId,
+      id: data.user.id,
       email: normalizedEmail,
-      app_metadata: appMeta,
+      app_metadata: data.user.app_metadata,
       user_metadata: { full_name: fullName },
     });
 
@@ -381,9 +355,7 @@ authRouter.post(
       ipAddress: ip,
       userAgent,
       eventType: 'signup_success',
-      detail: env.isGmailSmtpConfigured
-        ? 'Signed up; confirmation email sent via Gmail SMTP'
-        : 'Signed up; confirmation email sent via Supabase Auth',
+      detail: 'Signed up; confirmation email sent via Supabase Auth template',
     });
 
     res.status(201).json({
@@ -401,56 +373,48 @@ authRouter.post(
   asyncHandler(async (req, res) => {
     const parsed = resendConfirmationSchema.parse(req.body);
     const normalizedEmail = parsed.email.trim().toLowerCase();
-    const emailRedirectTo = `${env.appPublicUrl}/auth/callback?type=signup&next=/login`;
+    const emailRedirectTo = `${resolveAppCallbackOrigin(req)}/auth/callback?type=signup&next=/login`;
 
-    if (env.isGmailSmtpConfigured) {
-      const supabaseAdmin = getSupabaseAdmin();
-      const { data: profileRow } = await supabaseAdmin
-        .from('profiles')
-        .select('id, full_name, email')
-        .eq('email', normalizedEmail)
-        .maybeSingle();
+    const supabaseAdmin = getSupabaseAdmin();
+    const { data: profileRow } = await supabaseAdmin
+      .from('profiles')
+      .select('id')
+      .eq('email', normalizedEmail)
+      .maybeSingle();
 
-      if (profileRow?.id) {
-        const { data: authUserRes } = await supabaseAdmin.auth.admin.getUserById(
-          String(profileRow.id),
-        );
-        if (authUserRes?.user?.email_confirmed_at) {
-          res.json({
-            email: normalizedEmail,
-            alreadyConfirmed: true,
-            message: 'Your email is already confirmed! You can log in with your email and password now.',
-          });
-          return;
-        }
-        const { data: magicData, error: magicErr } = await supabaseAdmin.auth.admin.generateLink({
-          type: 'magiclink',
+    if (profileRow?.id) {
+      const { data: authUserRes } = await supabaseAdmin.auth.admin.getUserById(
+        String(profileRow.id),
+      );
+      if (authUserRes?.user?.email_confirmed_at || authUserRes?.user?.confirmed_at) {
+        res.json({
           email: normalizedEmail,
-          options: { redirectTo: emailRedirectTo },
+          alreadyConfirmed: true,
+          message: 'Your email is already confirmed! You can log in with your email and password now.',
         });
-        if (magicErr || !magicData?.properties?.action_link) {
-          throw new AppError(400, 'RESEND_FAILED', magicErr?.message ?? 'Unable to generate confirmation link.');
-        }
-        await sendConfirmationEmailViaSmtp({
-          toEmail: normalizedEmail,
-          fullName: String(profileRow.full_name ?? ''),
-          confirmationUrl: magicData.properties.action_link,
-        });
+        return;
       }
-    } else {
-      const supabaseAnon = createSupabaseAnonClient();
-      const { error } = await supabaseAnon.auth.resend({
-        type: 'signup',
-        email: normalizedEmail,
-        options: { emailRedirectTo },
-      });
-      if (error && !/already|not found/i.test(error.message)) {
+    }
+
+    const supabaseAnon = createSupabaseAnonClient();
+    const { error } = await supabaseAnon.auth.resend({
+      type: 'signup',
+      email: normalizedEmail,
+      options: { emailRedirectTo },
+    });
+    if (error && !/already|not found/i.test(error.message)) {
+      if (/error sending/i.test(error.message)) {
         throw new AppError(
-          /rate limit/i.test(error.message) ? 429 : 400,
-          'RESEND_FAILED',
-          error.message,
+          502,
+          'EMAIL_SEND_FAILED',
+          'Supabase could not send the confirmation email. Check Supabase Dashboard -> Authentication -> Emails -> SMTP Settings.',
         );
       }
+      throw new AppError(
+        /rate limit/i.test(error.message) ? 429 : 400,
+        'RESEND_FAILED',
+        error.message,
+      );
     }
 
     res.json({
@@ -536,6 +500,49 @@ authRouter.post(
   }),
 );
 
+function resolveAppCallbackOrigin(req: Request): string {
+  const originHeader = req.get('origin')?.trim().replace(/\/+$/, '');
+  if (originHeader && env.appOrigins.includes(originHeader)) {
+    return originHeader;
+  }
+  const refererHeader = req.get('referer')?.trim();
+  if (refererHeader) {
+    try {
+      const refOrigin = new URL(refererHeader).origin.replace(/\/+$/, '');
+      if (env.appOrigins.includes(refOrigin)) {
+        return refOrigin;
+      }
+    } catch {
+      // Ignore malformed Referer header
+    }
+  }
+  return env.appPublicUrl;
+}
+
+async function isGoogleProviderEnabledInSupabase(): Promise<boolean | null> {
+  if (!env.isSupabaseConfigured || env.NODE_ENV === 'test') {
+    return null;
+  }
+  try {
+    const baseUrl = env.SUPABASE_URL.replace(/\/+$/, '');
+    const res = await fetch(`${baseUrl}/auth/v1/settings`, {
+      headers: {
+        apikey: env.SUPABASE_ANON_KEY,
+        Accept: 'application/json',
+      },
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { external?: Record<string, boolean> };
+    if (data?.external && typeof data.external.google === 'boolean') {
+      return data.external.google;
+    }
+  } catch {
+    // Non-fatal precheck failure; fall back to normal OAuth URL generation
+  }
+  return null;
+}
+
 authRouter.get(
   '/google/url',
   authEndpointLimiter,
@@ -543,9 +550,18 @@ authRouter.get(
     const redirectParam = typeof req.query.redirect === 'string' ? req.query.redirect : '/dashboard';
     const safeNext =
       redirectParam.startsWith('/') && !redirectParam.startsWith('//') ? redirectParam : '/dashboard';
-    const callbackUrl = `${env.appPublicUrl}/auth/callback?next=${encodeURIComponent(safeNext)}`;
+    const callbackUrl = `${resolveAppCallbackOrigin(req)}/auth/callback?next=${encodeURIComponent(safeNext)}`;
 
     const supabaseAnon = createSupabaseAnonClient();
+    const googleEnabled = await isGoogleProviderEnabledInSupabase();
+    if (googleEnabled === false) {
+      throw new AppError(
+        503,
+        'GOOGLE_OAUTH_DISABLED',
+        'Google Sign-In is disabled on Supabase Auth. Enable Google in Supabase Dashboard -> Authentication -> Providers -> Google (Client ID & Client Secret) and add /auth/callback to Redirect URLs.',
+      );
+    }
+
     const { data, error } = await supabaseAnon.auth.signInWithOAuth({
       provider: 'google',
       options: {
@@ -678,10 +694,11 @@ authRouter.post(
     const normalizedEmail = parsed.email.trim().toLowerCase();
     const ip = getClientIp(req);
     const userAgent = req.get('user-agent') ?? '';
+    const resetRedirectTo = `${resolveAppCallbackOrigin(req)}/forgot-password`;
 
     const supabaseAnon = createSupabaseAnonClient();
     const { error } = await supabaseAnon.auth.resetPasswordForEmail(normalizedEmail, {
-      redirectTo: `${env.appPublicUrl}/forgot-password`,
+      redirectTo: resetRedirectTo,
     });
 
     await writeAuthAuditLog({
@@ -689,17 +706,30 @@ authRouter.post(
       ipAddress: ip,
       userAgent,
       eventType: 'password_reset_request',
-      detail: error ? `Error: ${error.message}` : 'Reset email requested via Supabase Auth',
+      detail: error ? `Error: ${error.message}` : 'Reset email requested via Supabase Auth template',
     });
 
-    if (error && /rate limit/i.test(error.message)) {
-      throw new AppError(429, 'RESET_RATE_LIMIT', error.message);
+    if (error) {
+      if (/rate limit/i.test(error.message)) {
+        throw new AppError(
+          429,
+          'RESET_RATE_LIMIT',
+          'Too many password reset email requests. Please wait a few minutes and try again.',
+        );
+      }
+      if (/error sending/i.test(error.message)) {
+        throw new AppError(
+          502,
+          'EMAIL_SEND_FAILED',
+          'Supabase could not send the password reset email. Check Supabase Dashboard -> Authentication -> Emails -> SMTP Settings.',
+        );
+      }
     }
 
     res.json({
       email: normalizedEmail,
       message:
-        'If an account exists for this email, a password reset link and recovery code have been sent to your inbox.',
+        'If an account exists for this email, a password reset OTP and recovery link have been sent to your inbox.',
     });
   }),
 );
