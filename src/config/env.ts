@@ -11,7 +11,7 @@ const envSchema = z.object({
   APP_PUBLIC_URL: z.string().trim().default('http://localhost:5173'),
   APP_ALLOWED_ORIGINS: z
     .string()
-    .default('http://localhost:5173,https://froggie.site'),
+    .default('http://localhost:5173,https://froggie.site,https://www.froggie.site'),
   ADMIN_ALLOWED_ORIGINS: z
     .string()
     .default('http://localhost:5174,https://admin.froggie.site'),

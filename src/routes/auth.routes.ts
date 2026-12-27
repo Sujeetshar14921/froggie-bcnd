@@ -40,12 +40,13 @@ const forgotPasswordBodySchema = z.object({
 const resetPasswordBodySchema = z
   .object({
     accessToken: z.string().min(10).optional(),
+    tokenHash: z.string().min(6).optional(),
     email: emailSchema.optional(),
     code: z.string().trim().min(4).max(16).optional(),
     newPassword: z.string().min(8, 'Password must be at least 8 characters.').max(128),
   })
-  .refine((val) => Boolean(val.accessToken || (val.email && val.code)), {
-    message: 'Provide a recovery accessToken or email + verification code.',
+  .refine((val) => Boolean(val.accessToken || val.tokenHash || (val.email && val.code)), {
+    message: 'Provide a valid recovery link token or email + verification code.',
   });
 
 const oauthExchangeSchema = z
@@ -729,7 +730,7 @@ authRouter.post(
     res.json({
       email: normalizedEmail,
       message:
-        'If an account exists for this email, a password reset OTP and recovery link have been sent to your inbox.',
+        'If an account exists for this email, a password reset link has been sent to your inbox. Open the link to change your password.',
     });
   }),
 );
@@ -745,7 +746,22 @@ authRouter.post(
     let recoveryAccessToken = parsed.accessToken;
     let resolvedEmail = parsed.email?.trim().toLowerCase() ?? '';
 
-    if (!recoveryAccessToken && parsed.email && parsed.code) {
+    if (!recoveryAccessToken && parsed.tokenHash) {
+      const supabaseAnon = createSupabaseAnonClient();
+      const { data: verifyData, error: verifyErr } = await supabaseAnon.auth.verifyOtp({
+        token_hash: parsed.tokenHash,
+        type: 'recovery',
+      });
+      if (verifyErr || !verifyData.session) {
+        throw new AppError(
+          400,
+          'INVALID_RESET_LINK',
+          verifyErr?.message ?? 'Invalid or expired password reset link. Request a fresh link.',
+        );
+      }
+      recoveryAccessToken = verifyData.session.access_token;
+      resolvedEmail = verifyData.user?.email?.toLowerCase() ?? resolvedEmail;
+    } else if (!recoveryAccessToken && parsed.email && parsed.code) {
       const supabaseAnon = createSupabaseAnonClient();
       const { data: verifyData, error: verifyErr } = await supabaseAnon.auth.verifyOtp({
         email: parsed.email.trim().toLowerCase(),
