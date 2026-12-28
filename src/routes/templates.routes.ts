@@ -1,8 +1,11 @@
 import { Router } from 'express';
 import { env } from '../config/env.js';
+import { getSeedTemplates } from '../data/defaultTemplates.js';
 import { getSupabaseAdmin } from '../lib/supabase.js';
 import { AppError, asyncHandler } from '../middleware/errorHandler.js';
+import { compileLatexProject } from '../services/latexCompiler.js';
 import {
+  type ProjectFile,
   RESUME_ENTRY_FILE,
   resolveDocumentKindFromEntryFile,
   type DocumentKind,
@@ -27,6 +30,8 @@ interface TemplateRow {
   is_published: boolean | null;
   updated_at: string | null;
 }
+
+const templatePdfCache = new Map<string, { versionKey: string; buffer: Buffer }>();
 
 export function resolveTemplateDocumentKind(row: {
   entry_file?: string | null;
@@ -75,5 +80,74 @@ templatesRouter.get(
     }
 
     res.json((data ?? []).map((row) => mapTemplateRow(row as TemplateRow)));
+  }),
+);
+
+templatesRouter.get(
+  '/:id/preview.pdf',
+  asyncHandler(async (req, res) => {
+    const templateId = String(req.params.id ?? '').trim();
+    if (!templateId) {
+      throw new AppError(400, 'INVALID_TEMPLATE_ID', 'Template ID is required.');
+    }
+
+    let entryFile = RESUME_ENTRY_FILE;
+    let source = '';
+    let files: ProjectFile[] = [];
+    let versionKey = 'seed';
+
+    if (env.isSupabaseConfigured) {
+      const supabase = getSupabaseAdmin();
+      const { data } = await supabase
+        .from('templates')
+        .select('id, tex_source, files, entry_file, updated_at')
+        .eq('id', templateId)
+        .maybeSingle();
+
+      if (data) {
+        entryFile = (data.entry_file as string | null) || RESUME_ENTRY_FILE;
+        source = (data.tex_source as string | null) || '';
+        files = Array.isArray(data.files) ? (data.files as ProjectFile[]) : [];
+        versionKey = (data.updated_at as string | null) || 'db';
+      }
+    }
+
+    if (!source && files.length === 0) {
+      const seed = getSeedTemplates().find((t) => t.id === templateId);
+      if (!seed) {
+        throw new AppError(404, 'TEMPLATE_NOT_FOUND', `Template "${templateId}" was not found.`);
+      }
+      entryFile = seed.entry_file;
+      source = seed.tex_source;
+      files = seed.files;
+    }
+
+    const cached = templatePdfCache.get(templateId);
+    if (cached && cached.versionKey === versionKey) {
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      res.send(cached.buffer);
+      return;
+    }
+
+    const compiled = await compileLatexProject({
+      source,
+      files,
+      entryFile,
+      returnPdf: true,
+    });
+
+    if (!compiled.success || !compiled.pdfBuffer) {
+      throw new AppError(
+        500,
+        'TEMPLATE_PREVIEW_COMPILE_FAILED',
+        compiled.diagnostic?.title ?? 'Failed to compile template preview PDF.',
+      );
+    }
+
+    templatePdfCache.set(templateId, { versionKey, buffer: compiled.pdfBuffer });
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.send(compiled.pdfBuffer);
   }),
 );

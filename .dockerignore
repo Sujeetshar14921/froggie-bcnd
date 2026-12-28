@@ -1,0 +1,11 @@
+.git
+.gitignore
+.dockerignore
+node_modules
+dist
+.bin
+.tex-cache
+.env
+.env.*
+*.log
+tests

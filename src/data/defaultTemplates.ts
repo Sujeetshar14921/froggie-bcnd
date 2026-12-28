@@ -16,11 +16,26 @@ export interface SeedTemplateRecord {
   is_published: boolean;
 }
 
+type ResumeVisualStyle =
+  | 'classic'
+  | 'minimal'
+  | 'compact'
+  | 'academic'
+  | 'fresher'
+  | 'finance'
+  | 'accent-stripe'
+  | 'sidebar-light'
+  | 'sidebar-dark'
+  | 'photo-clean'
+  | 'photo-banner-dark'
+  | 'photo-banner-tinted';
+
 interface TemplateBlueprint {
   id: string;
   name: string;
   description: string;
   category: string;
+  style: ResumeVisualStyle;
   accentHex: string;
   secondaryHex: string | null;
   supportsPhoto: boolean;
@@ -55,64 +70,40 @@ function escapeUnescapedTexAmpersands(raw: string): string {
   return raw.replace(/(?<!\\)&/g, '\\&');
 }
 
+const AVATAR_HELPER_MACRO = [
+  '\\newcommand{\\FroggieAvatar}[2]{%',
+  '  \\IfFileExists{assets/avatar.png}{%',
+  '    \\begin{tikzpicture}\\clip (0,0) circle (0.88cm);\\node at (0,0) {\\includegraphics[width=1.76cm,height=1.76cm]{assets/avatar.png}};\\draw[#1, line width=1.1pt] (0,0) circle (0.88cm);\\end{tikzpicture}%',
+  '  }{\\IfFileExists{assets/avatar.jpg}{%',
+  '    \\begin{tikzpicture}\\clip (0,0) circle (0.88cm);\\node at (0,0) {\\includegraphics[width=1.76cm,height=1.76cm]{assets/avatar.jpg}};\\draw[#1, line width=1.1pt] (0,0) circle (0.88cm);\\end{tikzpicture}%',
+  '  }{\\IfFileExists{avatar.png}{%',
+  '    \\begin{tikzpicture}\\clip (0,0) circle (0.88cm);\\node at (0,0) {\\includegraphics[width=1.76cm,height=1.76cm]{avatar.png}};\\draw[#1, line width=1.1pt] (0,0) circle (0.88cm);\\end{tikzpicture}%',
+  '  }{\\IfFileExists{avatar.jpg}{%',
+  '    \\begin{tikzpicture}\\clip (0,0) circle (0.88cm);\\node at (0,0) {\\includegraphics[width=1.76cm,height=1.76cm]{avatar.jpg}};\\draw[#1, line width=1.1pt] (0,0) circle (0.88cm);\\end{tikzpicture}%',
+  '  }{%',
+  '    \\begin{tikzpicture}\\fill[#2, opacity=0.20] (0,0) circle (0.86cm);\\draw[#1, line width=1pt] (0,0) circle (0.86cm);\\node[text=#1, font=\\footnotesize\\bfseries] at (0,0) {PHOTO};\\end{tikzpicture}%',
+  '  }}}}%',
+  '}',
+].join('\n');
+
 function buildFilesAndSource(bp: TemplateBlueprint): {
   files: ProjectFile[];
   texSource: string;
   folders: string[];
 } {
   const esc = escapeUnescapedTexAmpersands;
-  const colorPackage = bp.accentHex !== '#171D16' ? '\\usepackage{xcolor}\n' : '';
-  const photoComment = bp.supportsPhoto
-    ? '% Profile Photo Slot: Upload portrait asset in Project Sidebar\n'
-    : '';
-  const headerBlock = bp.supportsPhoto
-    ? [
-        '\\begin{minipage}[c]{0.76\\textwidth}',
-        '  {\\LARGE \\textbf{Your Name}} \\\\[3pt]',
-        `  {\\small ${esc(bp.roleHeadline)}} \\\\`,
-        '  \\href{mailto:you@example.com}{you@example.com} \\textbar{} +91-98765-43210 \\textbar{} Bengaluru, India \\textbar{} \\href{https://github.com/username}{GitHub}',
-        '\\end{minipage}%',
-        '\\begin{minipage}[c]{0.22\\textwidth}',
-        '  \\raggedleft \\textit{[Portrait Asset]}',
-        '\\end{minipage}',
-      ].join('\n')
-    : [
-        '\\begin{center}',
-        '  {\\LARGE \\textbf{Your Name}} \\\\[2pt]',
-        `  {\\small ${esc(bp.roleHeadline)}} \\\\`,
-        '  \\href{mailto:you@example.com}{you@example.com} \\textbar{} +91-98765-43210 \\textbar{} Bengaluru, India \\textbar{} \\href{https://github.com/username}{GitHub}',
-        '\\end{center}',
-      ].join('\n');
-
-  const extraInput = bp.extraSection ? `\\input{${bp.extraSection.inputName}}\n` : '';
-
-  const mainContent = [
-    `% Template: ${esc(bp.name)}`,
-    `% Style: ${esc(bp.layoutComment)}`,
-    photoComment.trimEnd(),
-    '\\documentclass[10pt,a4paper]{article}',
-    `\\usepackage[margin=${bp.margin}]{geometry}`,
-    '\\usepackage{enumitem}',
-    '\\usepackage{hyperref}',
-    colorPackage.trimEnd(),
-    '\\setlist[itemize]{noitemsep, topsep=2pt, leftmargin=*}',
-    '\\pagenumbering{gobble}',
-    '\\begin{document}',
-    '',
-    headerBlock,
-    '',
-    '\\input{sections/summary}',
-    '\\input{sections/experience}',
-    '\\input{sections/projects}',
-    '\\input{sections/skills}',
-    '\\input{sections/education}',
-    extraInput.trimEnd(),
-    '',
-    '\\end{document}',
-    '',
-  ]
-    .filter((line, idx, arr) => !(line === '' && arr[idx - 1] === ''))
-    .join('\n');
+  const accentHex = bp.accentHex.replace('#', '');
+  const secondaryHex = (bp.secondaryHex || '#F8FAFC').replace('#', '');
+  const isTwoCol = bp.style === 'sidebar-dark' || bp.style === 'sidebar-light';
+  const isDarkSidebar = bp.style === 'sidebar-dark';
+  const usesSans =
+    bp.style === 'minimal' ||
+    bp.style === 'accent-stripe' ||
+    bp.style === 'sidebar-dark' ||
+    bp.style === 'sidebar-light' ||
+    bp.style === 'photo-banner-dark' ||
+    bp.style === 'photo-banner-tinted';
+  const baseFontSize = bp.style === 'compact' ? '9pt' : '10pt';
 
   const summaryContent = `\\section*{Summary}\n${esc(bp.summaryText)}\n`;
   const experienceContent = [
@@ -146,6 +137,235 @@ function buildFilesAndSource(bp: TemplateBlueprint): {
     '',
   ].join('\n');
 
+  const extraInput = bp.extraSection ? `\\input{${bp.extraSection.inputName}}` : '';
+  const preamblePackages = [
+    `\\documentclass[${baseFontSize},a4paper]{article}`,
+    `\\usepackage[margin=${bp.margin}]{geometry}`,
+    '\\usepackage{enumitem}',
+    '\\usepackage[explicit]{titlesec}',
+    '\\usepackage{xcolor}',
+    ...(isTwoCol ? ['\\usepackage{paracol}'] : []),
+    ...(isTwoCol || bp.supportsPhoto ? ['\\usepackage{tikz}'] : []),
+    ...(bp.supportsPhoto ? ['\\usepackage{graphicx}', '\\graphicspath{{./}{assets/}{images/}}'] : []),
+    '\\usepackage{hyperref}',
+    `\\definecolor{accent}{HTML}{${accentHex}}`,
+    `\\definecolor{secondary}{HTML}{${secondaryHex}}`,
+    ...(isDarkSidebar ? ['\\definecolor{sidebarlink}{HTML}{E2E8F0}'] : []),
+    '\\hypersetup{colorlinks=true,urlcolor=accent,linkcolor=accent}',
+    ...(usesSans ? ['\\renewcommand{\\familydefault}{\\sfdefault}'] : []),
+    `\\setlist[itemize]{noitemsep, topsep=${bp.style === 'compact' ? '1pt' : '2pt'}, leftmargin=1.1em}`,
+    '\\pagenumbering{gobble}',
+    '\\setlength{\\parindent}{0pt}',
+    ...(isTwoCol
+      ? [
+          '\\AddToHook{shipout/background}{%',
+          '  \\begin{tikzpicture}[remember picture,overlay]%',
+          '    \\fill[secondary] (current page.north west) rectangle ([xshift=0.365\\paperwidth]current page.south west);%',
+          '  \\end{tikzpicture}%',
+          '}',
+        ]
+      : []),
+    ...(bp.supportsPhoto ? [AVATAR_HELPER_MACRO] : []),
+  ];
+
+  let mainBodyLines: string[] = [];
+
+  if (isTwoCol) {
+    const sidebarTextColor = isDarkSidebar ? 'white' : 'black';
+    const sidebarHeadingColor = isDarkSidebar ? 'sidebarlink' : 'accent';
+    const sidebarRuleColor = isDarkSidebar ? 'sidebarlink' : 'accent';
+    const sidebarLinkColor = isDarkSidebar ? 'sidebarlink' : 'accent';
+    const avatarLines = bp.supportsPhoto
+      ? [
+          '\\begin{center}',
+          `  \\FroggieAvatar{${isDarkSidebar ? 'white' : 'accent'}}{${isDarkSidebar ? 'white' : 'accent'}}`,
+          '\\end{center}',
+          '\\vspace{2pt}',
+        ]
+      : [];
+
+    mainBodyLines = [
+      '\\columnratio{0.33}',
+      '\\setlength{\\columnsep}{24pt}',
+      '\\begin{paracol}{2}',
+      '\\raggedright',
+      `\\color{${sidebarTextColor}}`,
+      `\\hypersetup{urlcolor=${sidebarLinkColor}}`,
+      `\\titleformat{name=\\section,numberless}{\\small\\bfseries\\color{${sidebarHeadingColor}}}{}{0pt}{\\MakeUppercase{#1}}[{\\vspace{1.5pt}\\color{${sidebarRuleColor}}\\hrule height 0.5pt}]`,
+      '\\titlespacing*{\\section}{0pt}{9pt}{4pt}',
+      ...avatarLines,
+      '% === FROGGIE_HEADER_START ===',
+      `{\\Large\\bfseries ${esc('Your Name')}} \\\\[3pt]`,
+      `{\\small ${esc(bp.roleHeadline)}} \\\\[6pt]`,
+      '\\small',
+      '\\href{mailto:you@example.com}{you@example.com} \\\\',
+      '+91-98765-43210 \\\\',
+      'Bengaluru, India \\\\',
+      '\\href{https://github.com/username}{GitHub}',
+      '% === FROGGIE_HEADER_END ===',
+      '',
+      '\\input{sections/skills}',
+      '\\input{sections/education}',
+      ...(extraInput ? [extraInput] : []),
+      '\\switchcolumn',
+      '\\raggedright',
+      '\\color{black}',
+      '\\hypersetup{urlcolor=accent}',
+      '\\titleformat{name=\\section,numberless}{\\normalsize\\bfseries\\color{accent}}{}{0pt}{\\MakeUppercase{#1}}[{\\vspace{2pt}\\color{accent}\\hrule height 0.8pt}]',
+      '\\titlespacing*{\\section}{0pt}{8pt}{5pt}',
+      '\\input{sections/summary}',
+      '\\input{sections/experience}',
+      '\\input{sections/projects}',
+      '\\end{paracol}',
+    ];
+  } else if (bp.style === 'photo-banner-dark' || bp.style === 'photo-banner-tinted') {
+    const darkBanner = bp.style === 'photo-banner-dark';
+    const boxBg = darkBanner ? 'accent' : 'secondary';
+    const boxText = darkBanner ? 'white' : 'black';
+    const boxRoleColor = darkBanner ? 'white' : 'accent';
+    const avatarRing = darkBanner ? 'white' : 'accent';
+
+    mainBodyLines = [
+      '\\titleformat{name=\\section,numberless}{\\normalsize\\bfseries\\color{accent}}{}{0pt}{\\MakeUppercase{#1}}[{\\vspace{2pt}\\color{accent}\\hrule height 0.8pt}]',
+      '\\titlespacing*{\\section}{0pt}{10pt}{5pt}',
+      '% === FROGGIE_HEADER_START ===',
+      '\\setlength{\\fboxsep}{12pt}',
+      `\\noindent\\colorbox{${boxBg}}{\\makebox[\\dimexpr\\textwidth-2\\fboxsep\\relax][l]{%`,
+      `  \\color{${boxText}}\\hypersetup{urlcolor=${boxText}}%`,
+      '  \\begin{minipage}[c]{0.75\\linewidth}',
+      `    {\\LARGE\\bfseries ${esc('Your Name')}} \\\\[4pt]`,
+      `    {\\small\\color{${boxRoleColor}} ${esc(bp.roleHeadline)}} \\\\[5pt]`,
+      '    {\\small \\href{mailto:you@example.com}{you@example.com} \\textbar{} +91-98765-43210 \\textbar{} Bengaluru, India \\textbar{} \\href{https://github.com/username}{GitHub}}',
+      '  \\end{minipage}\\hfill',
+      '  \\begin{minipage}[c]{0.20\\linewidth}',
+      `    \\raggedleft\\FroggieAvatar{${avatarRing}}{${avatarRing}}`,
+      '  \\end{minipage}%',
+      '}}',
+      '\\vspace{6pt}',
+      '% === FROGGIE_HEADER_END ===',
+      '',
+      '\\input{sections/summary}',
+      '\\input{sections/experience}',
+      '\\input{sections/projects}',
+      '\\input{sections/skills}',
+      '\\input{sections/education}',
+      ...(extraInput ? [extraInput] : []),
+    ];
+  } else if (bp.style === 'photo-clean') {
+    mainBodyLines = [
+      '\\titleformat{name=\\section,numberless}{\\normalsize\\bfseries\\color{accent}}{}{0pt}{\\MakeUppercase{#1}}[{\\vspace{2pt}\\color{accent}\\hrule height 0.7pt}]',
+      '\\titlespacing*{\\section}{0pt}{9pt}{5pt}',
+      '% === FROGGIE_HEADER_START ===',
+      '\\noindent\\begin{minipage}[c]{0.76\\textwidth}',
+      '  {\\LARGE\\bfseries Your Name} \\\\[3pt]',
+      `  {\\small\\color{accent} ${esc(bp.roleHeadline)}} \\\\[3pt]`,
+      '  {\\small \\href{mailto:you@example.com}{you@example.com} \\textbar{} +91-98765-43210 \\textbar{} Bengaluru, India \\textbar{} \\href{https://github.com/username}{GitHub}}',
+      '\\end{minipage}%',
+      '\\begin{minipage}[c]{0.22\\textwidth}',
+      '  \\raggedleft\\FroggieAvatar{accent}{accent}',
+      '\\end{minipage}',
+      '\\vspace{6pt}',
+      '% === FROGGIE_HEADER_END ===',
+      '',
+      '\\input{sections/summary}',
+      '\\input{sections/experience}',
+      '\\input{sections/projects}',
+      '\\input{sections/skills}',
+      '\\input{sections/education}',
+      ...(extraInput ? [extraInput] : []),
+    ];
+  } else if (bp.style === 'accent-stripe') {
+    mainBodyLines = [
+      '\\titleformat{name=\\section,numberless}{\\normalsize\\bfseries\\color{accent}}{}{0pt}{\\MakeUppercase{#1}}[{\\vspace{2pt}\\color{accent}\\hrule height 0.8pt}]',
+      '\\titlespacing*{\\section}{0pt}{9pt}{4pt}',
+      '% === FROGGIE_HEADER_START ===',
+      '\\noindent\\textcolor{accent}{\\rule{\\linewidth}{4pt}}\\\\[6pt]',
+      '{\\LARGE\\bfseries\\color{accent} Your Name} \\\\[2pt]',
+      `{\\small ${esc(bp.roleHeadline)}} \\\\[3pt]`,
+      '{\\small \\href{mailto:you@example.com}{you@example.com} \\textbar{} +91-98765-43210 \\textbar{} Bengaluru, India \\textbar{} \\href{https://github.com/username}{GitHub}}',
+      '\\vspace{4pt}',
+      '% === FROGGIE_HEADER_END ===',
+      '',
+      '\\input{sections/summary}',
+      '\\input{sections/experience}',
+      '\\input{sections/projects}',
+      '\\input{sections/skills}',
+      '\\input{sections/education}',
+      ...(extraInput ? [extraInput] : []),
+    ];
+  } else {
+    // Simple & ATS Monochrome styles: classic, minimal, compact, academic, fresher, finance
+    const isCentered = bp.style !== 'minimal' && bp.style !== 'fresher';
+    const secFmt =
+      bp.style === 'finance'
+        ? '\\titleformat{name=\\section,numberless}{\\normalsize\\bfseries}{}{0pt}{\\MakeUppercase{#1}}[{\\vspace{1.5pt}\\hrule height 1pt}]'
+        : bp.style === 'minimal'
+          ? '\\titleformat{name=\\section,numberless}{\\normalsize\\bfseries\\color{accent}}{}{0pt}{#1}[{\\vspace{1.5pt}\\color{accent}\\hrule height 0.4pt}]'
+          : '\\titleformat{name=\\section,numberless}{\\normalsize\\bfseries\\scshape}{}{0pt}{#1}[{\\vspace{1.5pt}\\hrule height 0.6pt}]';
+    const secSpacing =
+      bp.style === 'compact'
+        ? '\\titlespacing*{\\section}{0pt}{6pt}{3pt}'
+        : '\\titlespacing*{\\section}{0pt}{8pt}{4pt}';
+
+    const headerInner = isCentered
+      ? [
+          '\\begin{center}',
+          '  {\\LARGE\\bfseries Your Name} \\\\[2pt]',
+          `  {\\small ${esc(bp.roleHeadline)}} \\\\[2pt]`,
+          '  {\\small \\href{mailto:you@example.com}{you@example.com} \\textbar{} +91-98765-43210 \\textbar{} Bengaluru, India \\textbar{} \\href{https://github.com/username}{GitHub}}',
+          '\\end{center}',
+        ]
+      : [
+          '\\begin{flushleft}',
+          '  {\\LARGE\\bfseries Your Name} \\\\[2pt]',
+          `  {\\small ${esc(bp.roleHeadline)}} \\\\[2pt]`,
+          '  {\\small \\href{mailto:you@example.com}{you@example.com} \\textbar{} +91-98765-43210 \\textbar{} Bengaluru, India \\textbar{} \\href{https://github.com/username}{GitHub}}',
+          '\\end{flushleft}',
+        ];
+
+    const sectionSequence =
+      bp.style === 'fresher'
+        ? [
+            '\\input{sections/summary}',
+            '\\input{sections/education}',
+            '\\input{sections/experience}',
+            '\\input{sections/projects}',
+            '\\input{sections/skills}',
+            ...(extraInput ? [extraInput] : []),
+          ]
+        : [
+            '\\input{sections/summary}',
+            '\\input{sections/experience}',
+            '\\input{sections/projects}',
+            '\\input{sections/skills}',
+            '\\input{sections/education}',
+            ...(extraInput ? [extraInput] : []),
+          ];
+
+    mainBodyLines = [
+      secFmt,
+      secSpacing,
+      '% === FROGGIE_HEADER_START ===',
+      ...headerInner,
+      '% === FROGGIE_HEADER_END ===',
+      '',
+      ...sectionSequence,
+    ];
+  }
+
+  const mainContent = [
+    `% Template: ${esc(bp.name)}`,
+    `% Froggie Template ID: ${bp.id}`,
+    `% Style: ${esc(bp.layoutComment)}`,
+    ...(bp.supportsPhoto ? ['% Profile Photo Slot: Upload assets/avatar.png or assets/avatar.jpg'] : []),
+    ...preamblePackages,
+    '',
+    '\\begin{document}',
+    ...mainBodyLines,
+    '\\end{document}',
+    '',
+  ].join('\n');
+
   const files: ProjectFile[] = [
     { path: 'resume.tex', content: mainContent },
     { path: 'sections/summary.tex', content: summaryContent },
@@ -162,25 +382,17 @@ function buildFilesAndSource(bp: TemplateBlueprint): {
     });
   }
 
-  const resolvedSections = [
-    summaryContent,
-    experienceContent,
-    projectsContent,
-    skillsContent,
-    educationContent,
-    ...(bp.extraSection
-      ? [`\\section*{${esc(bp.extraSection.heading)}}\n${esc(bp.extraSection.body)}\n`]
-      : []),
-  ].join('\n');
-
   const texSource = mainContent
     .replace('\\input{sections/summary}', summaryContent.trim())
     .replace('\\input{sections/experience}', experienceContent.trim())
     .replace('\\input{sections/projects}', projectsContent.trim())
     .replace('\\input{sections/skills}', skillsContent.trim())
     .replace('\\input{sections/education}', educationContent.trim())
-    .replace(extraInput.trim(), bp.extraSection ? `\\section*{${bp.extraSection.heading}}\n${bp.extraSection.body}` : '')
-    .replace(/\n{3,}/g, '\n\n') || resolvedSections;
+    .replace(
+      extraInput,
+      bp.extraSection ? `\\section*{${esc(bp.extraSection.heading)}}\n${bp.extraSection.body}` : '',
+    )
+    .replace(/\n{3,}/g, '\n\n');
 
   return { files, texSource, folders: ['sections'] };
 }
@@ -192,6 +404,7 @@ const BLUEPRINTS: TemplateBlueprint[] = [
     name: "Jake's LaTeX Classic",
     description: 'Clean single-column monochrome ATS resume layout optimized for software engineering roles.',
     category: 'Simple & ATS',
+    style: 'classic',
     accentHex: '#171D16',
     secondaryHex: null,
     supportsPhoto: false,
@@ -223,10 +436,11 @@ const BLUEPRINTS: TemplateBlueprint[] = [
     name: 'Swiss Typographic Minimal',
     description: 'Left-aligned modern monochrome grid with generous whitespace and crisp hierarchy.',
     category: 'Simple & ATS',
+    style: 'minimal',
     accentHex: '#1F2937',
     secondaryHex: '#F9FAFB',
     supportsPhoto: false,
-    layoutComment: 'Minimal Left-Aligned Monochrome',
+    layoutComment: 'Minimal Left-Aligned Sans',
     margin: '0.6in',
     roleHeadline: 'Full-Stack Developer • Product Engineering',
     summaryText: 'Product-minded Full-Stack Developer delivering accessible TypeScript interfaces and reliable cloud APIs.',
@@ -254,11 +468,12 @@ const BLUEPRINTS: TemplateBlueprint[] = [
     name: '1-Page Dense Compact',
     description: 'Tight-margin monochrome template tailored to fit extensive internships and projects onto 1 A4 page.',
     category: 'Simple & ATS',
+    style: 'compact',
     accentHex: '#171D16',
     secondaryHex: null,
     supportsPhoto: false,
     layoutComment: 'Compact 1-Page ATS Monochrome',
-    margin: '0.45in',
+    margin: '0.42in',
     roleHeadline: 'Backend Engineer • High-Throughput Systems',
     summaryText: 'Backend specialist experienced in event-driven pipelines, database indexing, and production observability.',
     expRole: 'Software Engineer II',
@@ -285,6 +500,7 @@ const BLUEPRINTS: TemplateBlueprint[] = [
     name: 'Academic & Research CV',
     description: 'Structured black-and-white CV layout with dedicated Publications & Research sections for MS/PhD.',
     category: 'Simple & ATS',
+    style: 'academic',
     accentHex: '#111827',
     secondaryHex: null,
     supportsPhoto: false,
@@ -322,10 +538,11 @@ const BLUEPRINTS: TemplateBlueprint[] = [
     name: 'Campus & Fresher Clean',
     description: 'Education-first ATS-ready monochrome layout built for internships, freshers, and campus placements.',
     category: 'Simple & ATS',
+    style: 'fresher',
     accentHex: '#334155',
     secondaryHex: '#F8FAFC',
     supportsPhoto: false,
-    layoutComment: 'Fresher Clean Monochrome',
+    layoutComment: 'Education-First Fresher Monochrome',
     margin: '0.55in',
     roleHeadline: 'Computer Science Graduate • SDE Aspirant',
     summaryText: '2026 CS graduate with strong DSA fundamentals, 2 internships, and deployed full-stack projects.',
@@ -353,10 +570,11 @@ const BLUEPRINTS: TemplateBlueprint[] = [
     name: 'Consulting & Finance Classic',
     description: 'Conservative executive black-and-white template crafted for Finance, Strategy, and Business Analysts.',
     category: 'Simple & ATS',
+    style: 'finance',
     accentHex: '#1E293B',
     secondaryHex: null,
     supportsPhoto: false,
-    layoutComment: 'Finance & Strategy Monochrome',
+    layoutComment: 'Finance & Strategy Executive Monochrome',
     margin: '0.55in',
     roleHeadline: 'Business & Financial Analyst • Strategy Operations',
     summaryText: 'Analytical problem-solver skilled in financial modeling, cohort SQL analysis, and executive P&L reporting.',
@@ -374,7 +592,7 @@ const BLUEPRINTS: TemplateBlueprint[] = [
     languages: 'SQL, Python, Excel VBA',
     frameworks: 'Pandas, NumPy, Statistical Modeling',
     tools: 'PowerBI, Tableau, Bloomberg Terminal, Git',
-    school: 'St. Xavier\'s / IIM Indore IPM',
+    school: "St. Xavier's / IIM Indore IPM",
     degree: 'B.A. (Hons) Economics & Quantitative Finance',
     eduPeriod: '2020 -- 2024',
     gpa: '3.85/4.0',
@@ -386,6 +604,7 @@ const BLUEPRINTS: TemplateBlueprint[] = [
     name: 'Emerald Accent Stripe',
     description: 'Crisp single-column A4 resume with a signature emerald top border and modern green headings.',
     category: 'Colored Modern',
+    style: 'accent-stripe',
     accentHex: '#059669',
     secondaryHex: '#ECFDF5',
     supportsPhoto: false,
@@ -417,11 +636,12 @@ const BLUEPRINTS: TemplateBlueprint[] = [
     name: 'Indigo Two-Column Split',
     description: 'Modern 34/66 two-column layout with soft indigo sidebar for Skills & Education beside deep Experience.',
     category: 'Colored Two-Column',
+    style: 'sidebar-light',
     accentHex: '#4F46E5',
     secondaryHex: '#EEF2FF',
     supportsPhoto: false,
     layoutComment: 'Two-Column Tinted Indigo Sidebar',
-    margin: '0.5in',
+    margin: '0.45in',
     roleHeadline: 'Full-Stack Architect • TypeScript & Distributed APIs',
     summaryText: 'Architecting responsive web applications and scalable backend systems end-to-end.',
     expRole: 'Lead Full-Stack Engineer',
@@ -448,11 +668,12 @@ const BLUEPRINTS: TemplateBlueprint[] = [
     name: 'Teal Dark Sidebar Pro',
     description: 'Bold dark teal left sidebar showcasing Contact, Skills, & Certs alongside a clean white main column.',
     category: 'Colored Two-Column',
+    style: 'sidebar-dark',
     accentHex: '#0F766E',
     secondaryHex: '#134E4A',
     supportsPhoto: false,
     layoutComment: 'Two-Column Dark Teal Sidebar',
-    margin: '0.5in',
+    margin: '0.45in',
     roleHeadline: 'DevOps & Site Reliability Engineer',
     summaryText: 'SRE automating Kubernetes reliability, observability dashboards, and zero-trust deployments.',
     expRole: 'Site Reliability Engineer',
@@ -479,6 +700,7 @@ const BLUEPRINTS: TemplateBlueprint[] = [
     name: 'Crimson Systems Engineer',
     description: 'High-impact crimson accent stripe designed for C++, Rust, Embedded, and Backend engineers.',
     category: 'Colored Modern',
+    style: 'accent-stripe',
     accentHex: '#B91C1C',
     secondaryHex: '#FEF2F2',
     supportsPhoto: false,
@@ -494,7 +716,7 @@ const BLUEPRINTS: TemplateBlueprint[] = [
       'Profiled Linux eBPF packet filters lowering kernel copy overhead by 19\\%.',
     ],
     projName: 'MiniLSM Embedded KV Engine',
-    projStack: 'Rust, io_uring, C++20',
+    projStack: 'Rust, io\\_uring, C++20',
     projLink: 'https://github.com/example/minilsm',
     projBullet: 'Built SSTable bloom filters and crash-safe WAL passing Jepsen-style fault tests.',
     languages: 'Rust, C++, C, Python',
@@ -510,11 +732,12 @@ const BLUEPRINTS: TemplateBlueprint[] = [
     name: 'Royal Blue Product Manager',
     description: 'Outcome-driven two-column royal blue template highlighting Product Strategy, Metrics, and Launches.',
     category: 'Colored Two-Column',
+    style: 'sidebar-light',
     accentHex: '#1D4ED8',
     secondaryHex: '#EFF6FF',
     supportsPhoto: false,
     layoutComment: 'Two-Column Tinted Blue Sidebar',
-    margin: '0.5in',
+    margin: '0.45in',
     roleHeadline: 'Technical Product Manager • Growth & Monetization',
     summaryText: 'Product Manager shipping 0-to-1 B2B workflows, experimentation frameworks, and AI-assisted UX.',
     expRole: 'Product Manager',
@@ -541,6 +764,7 @@ const BLUEPRINTS: TemplateBlueprint[] = [
     name: 'Charcoal & Amber Leadership',
     description: 'Refined amber-gold top accent for Staff Engineers, Engineering Managers, and Tech Leads.',
     category: 'Colored Modern',
+    style: 'accent-stripe',
     accentHex: '#B45309',
     secondaryHex: '#FFFBEB',
     supportsPhoto: false,
@@ -572,6 +796,7 @@ const BLUEPRINTS: TemplateBlueprint[] = [
     name: 'Violet AI & Data Science',
     description: 'Crisp violet accent theme tailored for AI/ML Engineers, LLM Builders, and Data Scientists.',
     category: 'Colored Modern',
+    style: 'accent-stripe',
     accentHex: '#6D28D9',
     secondaryHex: '#F5F3FF',
     supportsPhoto: false,
@@ -605,6 +830,7 @@ const BLUEPRINTS: TemplateBlueprint[] = [
     name: 'Slate Clean with Photo',
     description: 'Minimalist monochrome/slate resume featuring a clean circular profile headshot at top-right.',
     category: 'With Photo',
+    style: 'photo-clean',
     accentHex: '#334155',
     secondaryHex: '#F8FAFC',
     supportsPhoto: true,
@@ -636,11 +862,12 @@ const BLUEPRINTS: TemplateBlueprint[] = [
     name: 'Navy Executive Photo Banner',
     description: 'Distinguished dark navy header banner with framed profile portrait for Senior & Executive candidates.',
     category: 'With Photo',
+    style: 'photo-banner-dark',
     accentHex: '#1E3A8A',
     secondaryHex: '#EFF6FF',
     supportsPhoto: true,
     layoutComment: 'Executive Dark Navy Header Banner + Photo',
-    margin: '0.55in',
+    margin: '0.5in',
     roleHeadline: 'Principal Architect • Enterprise SaaS',
     summaryText: 'Principal Architect guiding high-availability cloud migrations, security compliance, and cross-team delivery.',
     expRole: 'Principal Software Architect',
@@ -667,11 +894,12 @@ const BLUEPRINTS: TemplateBlueprint[] = [
     name: 'Forest Green Photo Banner',
     description: 'Rich forest-green executive header banner paired with circular headshot and crisp structured layout.',
     category: 'With Photo',
+    style: 'photo-banner-dark',
     accentHex: '#065F46',
     secondaryHex: '#ECFDF5',
     supportsPhoto: true,
     layoutComment: 'Forest Green Executive Banner + Photo',
-    margin: '0.55in',
+    margin: '0.5in',
     roleHeadline: 'Solutions Architect • Sustainability & Energy Tech',
     summaryText: 'Solutions Architect designing IoT telemetry platforms, data lakes, and real-time energy dashboards.',
     expRole: 'Solutions Architect',
@@ -696,13 +924,14 @@ const BLUEPRINTS: TemplateBlueprint[] = [
   {
     id: 'plum-modern',
     name: 'Plum Creative Photo Split',
-    description: 'Soft tinted plum header card with rounded-square portrait designed for UI/UX & Design Engineers.',
+    description: 'Soft tinted plum header card with portrait designed for UI/UX & Design Engineers.',
     category: 'With Photo',
+    style: 'photo-banner-tinted',
     accentHex: '#7E22CE',
     secondaryHex: '#FAF5FF',
     supportsPhoto: true,
-    layoutComment: 'Creative Rounded Photo + Tinted Plum Card',
-    margin: '0.55in',
+    layoutComment: 'Creative Tinted Plum Header + Photo',
+    margin: '0.5in',
     roleHeadline: 'Design Engineer • Design Systems & Motion UI',
     summaryText: 'Bridging Figma craft and production React/CSS systems with WCAG AA accessibility.',
     expRole: 'Senior Design Engineer',
@@ -729,11 +958,12 @@ const BLUEPRINTS: TemplateBlueprint[] = [
     name: 'Cobalt Dark Sidebar Photo',
     description: 'Deep cobalt two-column sidebar highlighting your circular headshot, contact info, & core stack.',
     category: 'With Photo',
+    style: 'sidebar-dark',
     accentHex: '#1E40AF',
     secondaryHex: '#1E3A8A',
     supportsPhoto: true,
-    layoutComment: 'Two-Column Dark Cobalt Sidebar + Centered Photo',
-    margin: '0.5in',
+    layoutComment: 'Two-Column Dark Cobalt Sidebar + Photo',
+    margin: '0.45in',
     roleHeadline: 'Mobile & Cross-Platform Engineer • Flutter & React Native',
     summaryText: 'Shipping smooth 60fps Android/iOS experiences with offline sync and clean native bridges.',
     expRole: 'Senior Mobile Engineer',
@@ -760,11 +990,12 @@ const BLUEPRINTS: TemplateBlueprint[] = [
     name: 'Terracotta Creative Photo Banner',
     description: 'Warm terracotta executive header banner with circular photo designed for Creative, Marketing, & Growth roles.',
     category: 'With Photo',
+    style: 'photo-banner-dark',
     accentHex: '#C2410C',
     secondaryHex: '#FFF7ED',
     supportsPhoto: true,
-    layoutComment: 'Terracotta Banner + Photo',
-    margin: '0.55in',
+    layoutComment: 'Terracotta Executive Banner + Photo',
+    margin: '0.5in',
     roleHeadline: 'Growth Marketing & Content Lead',
     summaryText: 'Full-funnel growth strategist driving organic SEO, lifecycle CRM, and high-converting B2B launches.',
     expRole: 'Growth Marketing Lead',
@@ -791,11 +1022,12 @@ const BLUEPRINTS: TemplateBlueprint[] = [
     name: 'Ocean Cyan Two-Column Photo',
     description: 'Light cyan-tinted left sidebar with profile headshot alongside clean metric-focused experience cards.',
     category: 'With Photo',
+    style: 'sidebar-light',
     accentHex: '#0E7490',
     secondaryHex: '#ECFEFF',
     supportsPhoto: true,
     layoutComment: 'Two-Column Light Cyan Sidebar + Photo',
-    margin: '0.5in',
+    margin: '0.45in',
     roleHeadline: 'Cybersecurity & Cloud Security Engineer',
     summaryText: 'Application & cloud security engineer specializing in IAM hardening, SAST/DAST automation, and threat modeling.',
     expRole: 'Security Engineer',
@@ -825,11 +1057,22 @@ const BLUEPRINTS: TemplateBlueprint[] = [
   },
 ];
 
+type CoverLetterVisualStyle =
+  | 'classic'
+  | 'minimal'
+  | 'executive'
+  | 'accent-stripe'
+  | 'sidebar-dark'
+  | 'sidebar-light'
+  | 'photo-banner-dark'
+  | 'photo-banner-tinted';
+
 interface CoverLetterBlueprint {
   id: string;
   name: string;
   description: string;
   category: string;
+  style: CoverLetterVisualStyle;
   accentHex: string;
   secondaryHex: string | null;
   supportsPhoto: boolean;
@@ -849,35 +1092,26 @@ function buildCoverLetterFilesAndSource(bp: CoverLetterBlueprint): {
   texSource: string;
   folders: string[];
 } {
-  const colorPackage = bp.accentHex !== '#171D16' ? '\\usepackage{xcolor}\n' : '';
-  const photoComment = bp.supportsPhoto
-    ? '% Profile Photo Slot: Upload portrait asset in Project Sidebar\n'
-    : '';
-  const headerBlock = bp.supportsPhoto
-    ? [
-        '\\begin{minipage}[c]{0.76\\textwidth}',
-        '  {\\LARGE \\textbf{Your Name}} \\\\[3pt]',
-        `  {\\small ${bp.roleHeadline}} \\\\`,
-        '  \\href{mailto:you@example.com}{you@example.com} \\textbar{} +91-98765-43210 \\textbar{} Bengaluru, India',
-        '\\end{minipage}%',
-        '\\begin{minipage}[c]{0.22\\textwidth}',
-        '  \\raggedleft \\textit{[Portrait Asset]}',
-        '\\end{minipage}',
-      ].join('\n')
-    : [
-        '\\begin{flushleft}',
-        '  {\\LARGE \\textbf{Your Name}} \\\\[2pt]',
-        `  {\\small ${bp.roleHeadline}} \\\\`,
-        '  \\href{mailto:you@example.com}{you@example.com} \\textbar{} +91-98765-43210 \\textbar{} Bengaluru, India',
-        '\\end{flushleft}',
-      ].join('\n');
+  const accentHex = bp.accentHex.replace('#', '');
+  const secondaryHex = (bp.secondaryHex || '#F8FAFC').replace('#', '');
+  const isTwoCol = bp.style === 'sidebar-dark' || bp.style === 'sidebar-light';
+  const isDarkSidebar = bp.style === 'sidebar-dark';
+  const usesSans =
+    bp.style === 'minimal' ||
+    bp.style === 'accent-stripe' ||
+    bp.style === 'sidebar-dark' ||
+    bp.style === 'sidebar-light' ||
+    bp.style === 'photo-banner-dark' ||
+    bp.style === 'photo-banner-tinted';
 
   const openingContent = [
     `% Cover Letter Opening`,
     `\\textbf{Hiring Manager} \\\\`,
     `${bp.companyLine}`,
+    '\\vspace{8pt}',
     '',
     `${bp.salutation}`,
+    '\\vspace{6pt}',
     '',
     `${bp.openingParagraph}`,
     '',
@@ -894,35 +1128,147 @@ function buildCoverLetterFilesAndSource(bp: CoverLetterBlueprint): {
   const closingContent = [
     `% Cover Letter Closing`,
     `${bp.closingLine}`,
+    '\\vspace{10pt}',
     '',
-    'Sincerely, \\\\',
+    'Sincerely, \\\\[6pt]',
     '\\textbf{Your Name}',
     '',
   ].join('\n');
 
-  const mainContent = [
+  const preamble = [
     `% Template: ${bp.name}`,
+    `% Froggie Template ID: ${bp.id}`,
     `% Style: ${bp.layoutComment}`,
-    photoComment.trimEnd(),
+    ...(bp.supportsPhoto ? ['% Profile Photo Slot: Upload assets/avatar.png or assets/avatar.jpg'] : []),
     '\\documentclass[11pt,a4paper]{article}',
     `\\usepackage[margin=${bp.margin}]{geometry}`,
+    '\\usepackage{xcolor}',
+    ...(isTwoCol ? ['\\usepackage{paracol}'] : []),
+    ...(isTwoCol || bp.supportsPhoto ? ['\\usepackage{tikz}'] : []),
+    ...(bp.supportsPhoto ? ['\\usepackage{graphicx}', '\\graphicspath{{./}{assets/}{images/}}'] : []),
     '\\usepackage{hyperref}',
-    colorPackage.trimEnd(),
+    `\\definecolor{accent}{HTML}{${accentHex}}`,
+    `\\definecolor{secondary}{HTML}{${secondaryHex}}`,
+    ...(isDarkSidebar ? ['\\definecolor{sidebarlink}{HTML}{E2E8F0}'] : []),
+    '\\hypersetup{colorlinks=true,urlcolor=accent,linkcolor=accent}',
+    ...(usesSans ? ['\\renewcommand{\\familydefault}{\\sfdefault}'] : []),
     '\\pagenumbering{gobble}',
+    '\\setlength{\\parindent}{0pt}',
+    '\\linespread{1.15}',
+    ...(isTwoCol
+      ? [
+          '\\AddToHook{shipout/background}{%',
+          '  \\begin{tikzpicture}[remember picture,overlay]%',
+          '    \\fill[secondary] (current page.north west) rectangle ([xshift=0.355\\paperwidth]current page.south west);%',
+          '  \\end{tikzpicture}%',
+          '}',
+        ]
+      : []),
+    ...(bp.supportsPhoto ? [AVATAR_HELPER_MACRO] : []),
+  ];
+
+  let bodyLines: string[] = [];
+
+  if (isTwoCol) {
+    const textCol = isDarkSidebar ? 'white' : 'black';
+    const linkCol = isDarkSidebar ? 'sidebarlink' : 'accent';
+    bodyLines = [
+      '\\columnratio{0.31}',
+      '\\setlength{\\columnsep}{24pt}',
+      '\\begin{paracol}{2}',
+      '\\raggedright',
+      `\\color{${textCol}}`,
+      `\\hypersetup{urlcolor=${linkCol}}`,
+      ...(bp.supportsPhoto
+        ? [
+            '\\begin{center}',
+            `  \\FroggieAvatar{${isDarkSidebar ? 'white' : 'accent'}}{${isDarkSidebar ? 'white' : 'accent'}}`,
+            '\\end{center}',
+            '\\vspace{4pt}',
+          ]
+        : []),
+      '% === FROGGIE_HEADER_START ===',
+      '{\\Large\\bfseries Your Name} \\\\[3pt]',
+      `{\\small\\color{${linkCol}} ${bp.roleHeadline}} \\\\[10pt]`,
+      `{\\small\\bfseries\\color{${linkCol}} CONTACT} \\\\[4pt]`,
+      '\\small',
+      '\\href{mailto:you@example.com}{you@example.com} \\\\[2pt]',
+      '+91-98765-43210 \\\\[2pt]',
+      'Bengaluru, India',
+      '% === FROGGIE_HEADER_END ===',
+      '\\switchcolumn',
+      '\\raggedright',
+      '\\color{black}',
+      '\\hypersetup{urlcolor=accent}',
+      '\\vspace*{2pt}',
+      '\\input{sections/opening}',
+      '\\input{sections/body}',
+      '\\input{sections/closing}',
+      '\\end{paracol}',
+    ];
+  } else if (bp.style === 'photo-banner-dark' || bp.style === 'photo-banner-tinted') {
+    const darkBanner = bp.style === 'photo-banner-dark';
+    const boxBg = darkBanner ? 'accent' : 'secondary';
+    const boxText = darkBanner ? 'white' : 'black';
+    const roleText = darkBanner ? 'white' : 'accent';
+    const ring = darkBanner ? 'white' : 'accent';
+
+    bodyLines = [
+      '% === FROGGIE_HEADER_START ===',
+      '\\setlength{\\fboxsep}{12pt}',
+      `\\noindent\\colorbox{${boxBg}}{\\makebox[\\dimexpr\\textwidth-2\\fboxsep\\relax][l]{%`,
+      `  \\color{${boxText}}\\hypersetup{urlcolor=${boxText}}%`,
+      '  \\begin{minipage}[c]{0.75\\linewidth}',
+      '    {\\LARGE\\bfseries Your Name} \\\\[3pt]',
+      `    {\\small\\color{${roleText}} ${bp.roleHeadline}} \\\\[5pt]`,
+      '    {\\small \\href{mailto:you@example.com}{you@example.com} \\textbar{} +91-98765-43210 \\textbar{} Bengaluru, India}',
+      '  \\end{minipage}\\hfill',
+      '  \\begin{minipage}[c]{0.20\\linewidth}',
+      `    \\raggedleft\\FroggieAvatar{${ring}}{${ring}}`,
+      '  \\end{minipage}%',
+      '}}',
+      '\\vspace{12pt}',
+      '% === FROGGIE_HEADER_END ===',
+      '',
+      '\\input{sections/opening}',
+      '\\input{sections/body}',
+      '\\input{sections/closing}',
+    ];
+  } else {
+    const hasTopStripe = bp.style === 'accent-stripe';
+    const isCentered = bp.style === 'classic' || bp.style === 'executive';
+    const envName = isCentered ? 'center' : 'flushleft';
+    const ruleColor = hasTopStripe ? '\\color{accent}' : '';
+    const namePrefix = hasTopStripe ? '\\color{accent}' : '';
+
+    bodyLines = [
+      '% === FROGGIE_HEADER_START ===',
+      ...(hasTopStripe ? ['\\noindent\\textcolor{accent}{\\rule{\\linewidth}{4pt}}\\\\[6pt]'] : []),
+      `\\begin{${envName}}`,
+      `  {\\LARGE\\bfseries${namePrefix} Your Name} \\\\[3pt]`,
+      `  {\\small ${bp.roleHeadline}} \\\\[2pt]`,
+      '  {\\small \\href{mailto:you@example.com}{you@example.com} \\textbar{} +91-98765-43210 \\textbar{} Bengaluru, India}',
+      `\\end{${envName}}`,
+      ...(bp.style === 'executive'
+        ? ['\\hrule\\vspace{1pt}\\hrule']
+        : [`{${ruleColor}\\hrule}`]),
+      '\\vspace{10pt}',
+      '% === FROGGIE_HEADER_END ===',
+      '',
+      '\\input{sections/opening}',
+      '\\input{sections/body}',
+      '\\input{sections/closing}',
+    ];
+  }
+
+  const mainContent = [
+    ...preamble,
+    '',
     '\\begin{document}',
-    '',
-    headerBlock,
-    '\\hrule',
-    '',
-    '\\input{sections/opening}',
-    '\\input{sections/body}',
-    '\\input{sections/closing}',
-    '',
+    ...bodyLines,
     '\\end{document}',
     '',
-  ]
-    .filter((line, idx, arr) => !(line === '' && arr[idx - 1] === ''))
-    .join('\n');
+  ].join('\n');
 
   const files: ProjectFile[] = [
     { path: 'cover-letter.tex', content: mainContent },
@@ -941,12 +1287,12 @@ function buildCoverLetterFilesAndSource(bp: CoverLetterBlueprint): {
 }
 
 const COVER_LETTER_BLUEPRINTS: CoverLetterBlueprint[] = [
-  // ── 1..3: SIMPLE FORMAL COVER LETTERS ──
   {
     id: 'cl-classic',
     name: 'Classic Formal Letter',
     description: 'Traditional black-and-white ATS-friendly cover letter with crisp typography and structured paragraph spacing.',
     category: 'Cover Letter • Simple',
+    style: 'classic',
     accentHex: '#171D16',
     secondaryHex: null,
     supportsPhoto: false,
@@ -969,10 +1315,11 @@ const COVER_LETTER_BLUEPRINTS: CoverLetterBlueprint[] = [
     name: 'Minimal Swiss Cover Letter',
     description: 'Ultra-clean typographic cover letter with generous margins and effortless scannability for startups and tech teams.',
     category: 'Cover Letter • Simple',
+    style: 'minimal',
     accentHex: '#1F2937',
     secondaryHex: null,
     supportsPhoto: false,
-    layoutComment: 'Minimal Modern Cover Letter',
+    layoutComment: 'Minimal Modern Sans Cover Letter',
     margin: '0.8in',
     roleHeadline: 'Full-Stack Developer',
     targetRole: 'Full-Stack Product Engineer',
@@ -991,10 +1338,11 @@ const COVER_LETTER_BLUEPRINTS: CoverLetterBlueprint[] = [
     name: 'Executive Formal Monochrome',
     description: 'Authoritative single-column executive cover letter tailored for Principal Engineer, Architect, and Consulting roles.',
     category: 'Cover Letter • Simple',
+    style: 'executive',
     accentHex: '#111827',
     secondaryHex: null,
     supportsPhoto: false,
-    layoutComment: 'Executive Clean Cover Letter',
+    layoutComment: 'Executive Double-Rule Cover Letter',
     margin: '0.75in',
     roleHeadline: 'Staff Systems Architect',
     targetRole: 'Principal / Staff Software Architect',
@@ -1008,13 +1356,12 @@ const COVER_LETTER_BLUEPRINTS: CoverLetterBlueprint[] = [
     ],
     closingLine: 'Thank you for reviewing my background; I welcome a strategic conversation at your convenience.',
   },
-
-  // ── 4..7: COLORED / LETTERHEAD COVER LETTERS ──
   {
     id: 'cl-emerald-modern',
     name: 'Emerald Accent Letterhead',
     description: 'Fresh emerald header accent bar paired with clean modern letterhead styling for Software & Product applicants.',
     category: 'Cover Letter • Colored',
+    style: 'accent-stripe',
     accentHex: '#059669',
     secondaryHex: '#ECFDF5',
     supportsPhoto: false,
@@ -1037,10 +1384,11 @@ const COVER_LETTER_BLUEPRINTS: CoverLetterBlueprint[] = [
     name: 'Indigo Executive Banner Letter',
     description: 'Polished indigo letterhead styling balanced with crisp modern readability for AI, ML, and Product roles.',
     category: 'Cover Letter • Colored',
+    style: 'accent-stripe',
     accentHex: '#4F46E5',
     secondaryHex: '#EEF2FF',
     supportsPhoto: false,
-    layoutComment: 'Indigo Header Banner Letter',
+    layoutComment: 'Indigo Accent Letterhead',
     margin: '0.7in',
     roleHeadline: 'Applied AI \\& Platform Engineer',
     targetRole: 'AI Systems Engineer',
@@ -1059,11 +1407,12 @@ const COVER_LETTER_BLUEPRINTS: CoverLetterBlueprint[] = [
     name: 'Teal Two-Column Cover Letter',
     description: 'Distinctive dark teal left contact sidebar paired with spacious right-hand letter body column.',
     category: 'Cover Letter • Colored',
+    style: 'sidebar-dark',
     accentHex: '#0F766E',
-    secondaryHex: '#F0FDFA',
+    secondaryHex: '#134E4A',
     supportsPhoto: false,
     layoutComment: 'Teal Dark Sidebar Cover Letter',
-    margin: '0.55in',
+    margin: '0.5in',
     roleHeadline: 'DevOps \\& SRE Specialist',
     targetRole: 'Senior Site Reliability Engineer',
     companyLine: 'Cloud Reliability Engineering',
@@ -1081,6 +1430,7 @@ const COVER_LETTER_BLUEPRINTS: CoverLetterBlueprint[] = [
     name: 'Crimson Bold Engineering Letter',
     description: 'Sharp crimson-accented header rule with confident contemporary typography for competitive engineering roles.',
     category: 'Cover Letter • Colored',
+    style: 'accent-stripe',
     accentHex: '#BE123C',
     secondaryHex: '#FFF1F2',
     supportsPhoto: false,
@@ -1098,18 +1448,17 @@ const COVER_LETTER_BLUEPRINTS: CoverLetterBlueprint[] = [
     ],
     closingLine: 'Thank you for considering my application; I hope to chat with your team soon.',
   },
-
-  // ── 8..10: WITH PROFILE PHOTO COVER LETTERS ──
   {
     id: 'cl-navy-photo',
     name: 'Navy Executive Photo Letter',
     description: 'Deep navy corporate header banner featuring circular portrait frame and authoritative letterhead balance.',
     category: 'Cover Letter • With Photo',
+    style: 'photo-banner-dark',
     accentHex: '#1E3A8A',
     secondaryHex: '#EFF6FF',
     supportsPhoto: true,
     layoutComment: 'Navy Banner + Portrait Cover Letter',
-    margin: '0.65in',
+    margin: '0.6in',
     roleHeadline: 'Product Manager --- FinTech',
     targetRole: 'Senior Product Manager',
     companyLine: 'Payments \\& Merchant Experience',
@@ -1125,13 +1474,14 @@ const COVER_LETTER_BLUEPRINTS: CoverLetterBlueprint[] = [
   {
     id: 'cl-plum-photo',
     name: 'Plum Modern Studio Photo Letter',
-    description: 'Soft plum letterhead strip with rounded portrait badge tailored for Design, UX Research, and Creative leads.',
+    description: 'Soft plum letterhead strip with circular portrait badge tailored for Design, UX Research, and Creative leads.',
     category: 'Cover Letter • With Photo',
+    style: 'photo-banner-tinted',
     accentHex: '#6D28D9',
     secondaryHex: '#F5F3FF',
     supportsPhoto: true,
-    layoutComment: 'Plum Tint + Rounded Photo Letter',
-    margin: '0.65in',
+    layoutComment: 'Plum Tint + Portrait Cover Letter',
+    margin: '0.6in',
     roleHeadline: 'Senior Product Designer',
     targetRole: 'Lead Product Designer',
     companyLine: 'Product Design Studio',
@@ -1149,11 +1499,12 @@ const COVER_LETTER_BLUEPRINTS: CoverLetterBlueprint[] = [
     name: 'Ocean Slate Two-Column Photo Letter',
     description: 'Clean light sky-blue contact rail with circular headshot paired alongside refined cover letter typography.',
     category: 'Cover Letter • With Photo',
+    style: 'sidebar-light',
     accentHex: '#0369A1',
     secondaryHex: '#F0F9FF',
     supportsPhoto: true,
     layoutComment: 'Two-Column Light Blue Sidebar + Photo Letter',
-    margin: '0.55in',
+    margin: '0.5in',
     roleHeadline: 'Data Scientist \\& Analytics Lead',
     targetRole: 'Senior Data Scientist',
     companyLine: 'Decision Science \\& ML Group',
@@ -1176,7 +1527,7 @@ export function getCoverLetterSeedTemplates(): SeedTemplateRecord[] {
       name: bp.name,
       description: bp.description,
       category: bp.category,
-      thumbnail_url: null,
+      thumbnail_url: `/template-thumbs/${bp.id}.png`,
       tex_source: built.texSource,
       files: built.files,
       entry_file: 'cover-letter.tex',
@@ -1197,7 +1548,7 @@ export function getSeedTemplates(): SeedTemplateRecord[] {
       name: bp.name,
       description: bp.description,
       category: bp.category,
-      thumbnail_url: null,
+      thumbnail_url: `/template-thumbs/${bp.id}.png`,
       tex_source: built.texSource,
       files: built.files,
       entry_file: 'resume.tex',

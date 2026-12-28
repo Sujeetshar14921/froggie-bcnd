@@ -59,6 +59,7 @@ function buildSqlMigrationContent(records: SeedTemplateRecord[]): string {
       '  name = excluded.name,',
       '  description = excluded.description,',
       '  category = excluded.category,',
+      '  thumbnail_url = coalesce(public.templates.thumbnail_url, excluded.thumbnail_url),',
       '  tex_source = excluded.tex_source,',
       '  files = excluded.files,',
       '  entry_file = excluded.entry_file,',
@@ -77,13 +78,22 @@ function buildSqlMigrationContent(records: SeedTemplateRecord[]): string {
 
 async function main() {
   const templates = getSeedTemplates();
+  const resumeTemplates = templates.filter((t) => t.entry_file !== 'cover-letter.tex');
   const coverTemplates = getCoverLetterSeedTemplates();
   const writeSqlOnly = process.argv.includes('--write-sql-only');
 
   const currentDir = path.dirname(fileURLToPath(import.meta.url));
+  const resumeSqlOutPath = path.resolve(
+    currentDir,
+    '../../supabase/migrations/003_seed_20_templates.sql',
+  );
   const sqlOutPath = path.resolve(
     currentDir,
     '../../supabase/migrations/004_seed_10_cover_letter_templates.sql',
+  );
+  await fs.writeFile(resumeSqlOutPath, buildSqlMigrationContent(resumeTemplates), 'utf8');
+  console.log(
+    `[seedTemplates] Generated ${resumeTemplates.length} Resume templates SQL -> ${resumeSqlOutPath}`,
   );
   const coverSqlContent = [
     '-- Froggie Platform — Seed 10 Cover Letter Templates (Simple, Colored, Profile Photo)',
@@ -112,8 +122,25 @@ async function main() {
   }
 
   const supabase = getSupabaseAdmin();
+  const { data: existingRows } = await supabase
+    .from('templates')
+    .select('id, thumbnail_url');
+  const existingHttpThumbs = new Map<string, string>();
+  for (const row of existingRows ?? []) {
+    if (
+      typeof row.thumbnail_url === 'string' &&
+      /^https?:\/\//i.test(row.thumbnail_url.trim())
+    ) {
+      existingHttpThumbs.set(row.id as string, row.thumbnail_url.trim());
+    }
+  }
+
   const nowIso = new Date().toISOString();
-  const payload = templates.map((t) => ({ ...t, updated_at: nowIso }));
+  const payload = templates.map((t) => ({
+    ...t,
+    thumbnail_url: existingHttpThumbs.get(t.id) ?? t.thumbnail_url,
+    updated_at: nowIso,
+  }));
 
   const { data, error } = await supabase
     .from('templates')
