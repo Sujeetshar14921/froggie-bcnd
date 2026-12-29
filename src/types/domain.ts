@@ -426,3 +426,71 @@ export interface GrowthAnalyticsSnapshot {
   activityHistory?: DailyPracticeDay[];
   recentSessions: InterviewSessionSummary[];
 }
+
+export type JobApplicationStatus =
+  | 'applied'
+  | 'screening'
+  | 'assessment'
+  | 'interviewing'
+  | 'hr'
+  | 'offer'
+  | 'rejected'
+  | 'withdrawn';
+
+export type JobWorkMode = 'remote' | 'hybrid' | 'onsite';
+
+export type JobRoundStatus =
+  | 'scheduled'
+  | 'cleared'
+  | 'pending_result'
+  | 'failed'
+  | 'cancelled';
+
+export interface JobRoundItem {
+  id: string;
+  name: string;
+  scheduledAt?: string | null;
+  meetingUrl?: string | null;
+  status: JobRoundStatus;
+  notes?: string;
+  updatedAt: string;
+}
+
+export interface JobApplication {
+  id: string;
+  userId?: string;
+  company: string;
+  role: string;
+  jobUrl?: string | null;
+  location?: string | null;
+  workMode?: JobWorkMode | null;
+  salary?: string | null;
+  resumeId?: string | null;
+  resumeTitle?: string | null;
+  status: JobApplicationStatus;
+  appliedDate: string;
+  nextRoundAt?: string | null;
+  notes: string;
+  rounds: JobRoundItem[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface NextScheduledRoundHighlight {
+  jobId: string;
+  company: string;
+  role: string;
+  roundName: string;
+  scheduledAt: string;
+  meetingUrl?: string | null;
+}
+
+export interface JobTrackerSummary {
+  totalApplications: number;
+  appliedCount: number;
+  inProgressCount: number;
+  offersCount: number;
+  rejectedCount: number;
+  scheduledCount: number;
+  nextScheduledJob: NextScheduledRoundHighlight | null;
+}

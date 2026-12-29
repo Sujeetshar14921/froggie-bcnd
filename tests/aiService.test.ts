@@ -361,3 +361,62 @@ test('resolveGroqModel automatically migrates legacy deprecated IDs to live Groq
   assert.equal(resolveGroqModel('openai/gpt-oss-20b'), 'openai/gpt-oss-20b');
   assert.equal(resolveGroqModel('whisper-large-v3'), 'qwen/qwen3.8-27b');
 });
+
+test('fixLatexWithAi repairs ONLY the targeted issue line and preserves other errors in the file', async () => {
+  const originalSource = [
+    '\\section{Experience}',
+    'Built Analytics & Reporting engine',
+    '\\begin{itemize}',
+    '  \\item Cut costs by 40% YoY',
+    '\\end{itemize}',
+  ].join('\n');
+
+  // Even when a provider returns a fixedSource attempting to fix BOTH line 2 (&) and line 4 (%),
+  // only the hunk matching targetLine=4 must be applied.
+  const greedyProvider = createMockProvider(() => ({
+    fixedSource: [
+      '\\section{Experience}',
+      'Built Analytics \\& Reporting engine',
+      '\\begin{itemize}',
+      '  \\item Cut costs by 40\\% YoY',
+      '\\end{itemize}',
+    ].join('\n'),
+    summary: 'Escaped % on line 4',
+    explanation: 'Escaped percent sign on line 4 only.',
+  }));
+
+  const serviceGreedy = createAiService(greedyProvider);
+  const resGreedy = await serviceGreedy.fixLatex({
+    filePath: 'sections/experience.tex',
+    latexSource: originalSource,
+    issueTitle: "Line 4: Unescaped '%' after number truncates line",
+    issueDescription: 'Escape % as \\%.',
+    targetLine: 4,
+  });
+
+  const greedyLines = resGreedy.fixedSource.split('\n');
+  assert.equal(greedyLines[1], 'Built Analytics & Reporting engine');
+  assert.equal(greedyLines[3], '  \\item Cut costs by 40\\% YoY');
+
+  // Patch-style response (startLine/endLine/replacement) also strips accidental line-number prefixes.
+  const patchProvider = createMockProvider(() => ({
+    startLine: 2,
+    endLine: 2,
+    replacement: '>>> 2: Built Analytics \\& Reporting engine',
+    summary: 'Escaped & on line 2',
+    explanation: 'Escaped ampersand on line 2 only.',
+  }));
+
+  const servicePatch = createAiService(patchProvider);
+  const resPatch = await servicePatch.fixLatex({
+    filePath: 'sections/experience.tex',
+    latexSource: originalSource,
+    issueTitle: "Line 2: Unescaped '&' character outside table",
+    issueDescription: 'Escape & as \\&.',
+    targetLine: 2,
+  });
+
+  const patchLines = resPatch.fixedSource.split('\n');
+  assert.equal(patchLines[1], 'Built Analytics \\& Reporting engine');
+  assert.equal(patchLines[3], '  \\item Cut costs by 40% YoY');
+});

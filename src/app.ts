@@ -8,6 +8,7 @@ import { aiRouter } from './routes/ai.routes.js';
 import { analyticsRouter } from './routes/analytics.routes.js';
 import { atsRouter } from './routes/ats.routes.js';
 import { authRouter } from './routes/auth.routes.js';
+import { jobsRouter } from './routes/jobs.routes.js';
 import { latexRouter } from './routes/latex.routes.js';
 import { resumesRouter } from './routes/resumes.routes.js';
 import { templatesRouter } from './routes/templates.routes.js';
@@ -57,6 +58,7 @@ export function createApp() {
   app.use('/api/resumes', resumesRouter);
   app.use('/api/ats', atsRouter);
   app.use('/api/analytics', analyticsRouter);
+  app.use('/api/jobs', jobsRouter);
   app.use('/api/latex', latexRouter);
   app.use('/templates', templatesRouter);
   app.use('/api/templates', templatesRouter);
