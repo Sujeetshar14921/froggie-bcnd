@@ -13,7 +13,11 @@ const {
   buildPasswordResetOtpEmailMessage,
 } = await import('../src/services/authMailService.js');
 const { defaultLoginRateLimiter } = await import('../src/services/authRateLimitService.js');
-const { extractAvatarUrlFromAuthInput } = await import('../src/middleware/auth.js');
+const { extractAvatarUrlFromAuthInput, normalizeSafeAvatarUrl } = await import(
+  '../src/middleware/auth.js'
+);
+const { deleteAccountBodySchema, profileUpdateSchema, sanitizeOptionalProfileLink } =
+  await import('../src/routes/auth.routes.js');
 
 async function withTestServer(fn: (baseUrl: string) => Promise<void>) {
   const app = createApp();
@@ -42,10 +46,84 @@ test('HTTP routes enforce auth, return health, and enforce 429 login lockout', a
     const resumesRes = await fetch(`${baseUrl}/api/resumes`);
     assert.equal(resumesRes.status, 401);
 
-    // Public templates returns array when Supabase is unset in offline test mode
-    const tplRes = await fetch(`${baseUrl}/templates`);
-    assert.equal(tplRes.status, 200);
-    assert.deepEqual(await tplRes.json(), []);
+    const deleteAccountRes = await fetch(`${baseUrl}/api/auth/account`, {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reason: 'Got a job / no longer job hunting' }),
+    });
+    assert.equal(deleteAccountRes.status, 401);
+    const deleteAccountJson = (await deleteAccountRes.json()) as { error: string };
+    assert.equal(deleteAccountJson.error, 'UNAUTHORIZED');
+
+    const updateProfileRes = await fetch(`${baseUrl}/api/auth/profile`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Sujeet Sharma', headline: 'Software Engineer' }),
+    });
+    assert.equal(updateProfileRes.status, 401);
+    const updateProfileJson = (await updateProfileRes.json()) as { error: string };
+    assert.equal(updateProfileJson.error, 'UNAUTHORIZED');
+
+    // Public feedback endpoint validates payload and accepts valid feedback
+    const badFeedbackRes = await fetch(`${baseUrl}/api/auth/feedback`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rating: 5, message: 'hi' }),
+    });
+    assert.equal(badFeedbackRes.status, 400);
+
+    const okFeedbackRes = await fetch(`${baseUrl}/api/auth/feedback`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        rating: 5,
+        category: 'feature',
+        name: 'Sujeet',
+        message: 'Love the LaTeX IDE and Froggie homepage!',
+      }),
+    });
+    assert.equal(okFeedbackRes.status, 201);
+    const okFeedbackJson = (await okFeedbackRes.json()) as { ok: boolean };
+    assert.equal(okFeedbackJson.ok, true);
+
+    // Protected feature endpoints must reject unauthenticated callers with 401
+    const protectedGetPaths = [
+      '/api/resumes',
+      '/templates',
+      '/api/templates',
+      '/templates/classic/preview.pdf',
+      '/api/jobs',
+      '/api/analytics/growth',
+      '/api/auth/me',
+    ];
+    for (const path of protectedGetPaths) {
+      const res = await fetch(`${baseUrl}${path}`);
+      assert.equal(res.status, 401, `Expected 401 for unauthenticated GET ${path}`);
+    }
+
+    const unauthCompileRes = await fetch(`${baseUrl}/api/latex/compile`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        entryFile: 'resume.tex',
+        files: [{ path: 'resume.tex', content: '\\documentclass{article}\\begin{document}Hi\\end{document}' }],
+      }),
+    });
+    assert.equal(unauthCompileRes.status, 401);
+
+    const unauthAiRes = await fetch(`${baseUrl}/api/ai/fix-latex`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ filePath: 'resume.tex', latexSource: 'a', issueTitle: 'Err' }),
+    });
+    assert.equal(unauthAiRes.status, 401);
+
+    const unauthAtsRes = await fetch(`${baseUrl}/api/ats/analyze`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    assert.equal(unauthAtsRes.status, 401);
 
     // Simulate 7 failures on default limiter and confirm POST /api/auth/login returns 429 + Retry-After
     const email = 'http-test@example.com';
@@ -147,4 +225,42 @@ test('extractAvatarUrlFromAuthInput extracts verified http/https avatar from use
     }),
     undefined,
   );
+});
+
+test('deleteAccountBodySchema requires a valid exit reason before deleting account', () => {
+  assert.equal(deleteAccountBodySchema.safeParse({}).success, false);
+  assert.equal(deleteAccountBodySchema.safeParse({ reason: '  hi ' }).success, false);
+  const valid = deleteAccountBodySchema.safeParse({
+    reason: 'Got a job / no longer job hunting',
+    details: 'Landed a role last week, thanks!',
+  });
+  assert.equal(valid.success, true);
+  if (valid.success) {
+    assert.equal(valid.data.reason, 'Got a job / no longer job hunting');
+    assert.equal(valid.data.details, 'Landed a role last week, thanks!');
+  }
+});
+
+test('profileUpdateSchema, normalizeSafeAvatarUrl, and sanitizeOptionalProfileLink validate profile payloads safely', () => {
+  assert.equal(profileUpdateSchema.safeParse({ name: 'A' }).success, false);
+  const parsed = profileUpdateSchema.safeParse({
+    name: 'Aarav Verma',
+    headline: 'Backend Engineer',
+    location: 'Bengaluru, India',
+    phone: '+91 9876543210',
+  });
+  assert.equal(parsed.success, true);
+
+  assert.equal(
+    normalizeSafeAvatarUrl('data:image/png;base64,iVBORw0KGgo='),
+    'data:image/png;base64,iVBORw0KGgo=',
+  );
+  assert.equal(normalizeSafeAvatarUrl('data:image/svg+xml;base64,PHN2Zz4='), undefined);
+  assert.equal(normalizeSafeAvatarUrl('javascript:alert(1)'), undefined);
+
+  assert.equal(
+    sanitizeOptionalProfileLink('linkedin.com/in/aarav', 'LinkedIn URL'),
+    'https://linkedin.com/in/aarav',
+  );
+  assert.throws(() => sanitizeOptionalProfileLink('javascript:alert(1)', 'Website URL'));
 });

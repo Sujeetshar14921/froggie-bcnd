@@ -1,12 +1,12 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { optionalAuth } from '../middleware/auth.js';
+import { requireAuth } from '../middleware/auth.js';
 import { asyncHandler } from '../middleware/errorHandler.js';
 import { uploadEndpointLimiter } from '../middleware/rateLimiter.js';
 import { compileLatexProject } from '../services/latexCompiler.js';
 
 export const latexRouter = Router();
-latexRouter.use(optionalAuth, uploadEndpointLimiter);
+latexRouter.use(requireAuth, uploadEndpointLimiter);
 
 const projectFileSchema = z.object({
   path: z.string().trim().min(1).max(200),

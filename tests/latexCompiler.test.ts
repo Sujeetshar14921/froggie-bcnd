@@ -152,7 +152,7 @@ test('compileLatexProject and parseTexCompilerError pinpoint errors in modular .
   assert.equal(syntheticDiag.line, 7);
 });
 
-test('HTTP POST /api/latex/compile compiles PDF for guests and GET /templates/:id/preview.pdf returns PDF', async () => {
+test('HTTP POST /api/latex/compile and GET /templates/:id/preview.pdf reject unauthenticated callers with 401', async () => {
   const app = createApp();
   const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
     const s = app.listen(0, '127.0.0.1', () => resolve(s));
@@ -161,13 +161,6 @@ test('HTTP POST /api/latex/compile compiles PDF for guests and GET /templates/:i
   const baseUrl = `http://127.0.0.1:${addr.port}`;
 
   try {
-    const badRes = await fetch(`${baseUrl}/api/latex/compile`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({}),
-    });
-    assert.equal(badRes.status, 400);
-
     const compileRes = await fetch(`${baseUrl}/api/latex/compile`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -183,25 +176,14 @@ test('HTTP POST /api/latex/compile compiles PDF for guests and GET /templates/:i
         ],
       }),
     });
-    assert.equal(compileRes.status, 200);
-    const compileJson = (await compileRes.json()) as {
-      success: boolean;
-      engine: string;
-      pdfBase64?: string;
-    };
-    assert.equal(compileJson.success, true);
-    assert.equal(compileJson.engine, 'tectonic');
-    assert.ok(compileJson.pdfBase64);
-    assert.equal(
-      Buffer.from(compileJson.pdfBase64, 'base64').subarray(0, 5).toString('latin1'),
-      '%PDF-',
-    );
+    assert.equal(compileRes.status, 401);
+    const compileJson = (await compileRes.json()) as { error: string };
+    assert.equal(compileJson.error, 'UNAUTHORIZED');
 
     const previewRes = await fetch(`${baseUrl}/templates/classic/preview.pdf`);
-    assert.equal(previewRes.status, 200);
-    assert.equal(previewRes.headers.get('content-type'), 'application/pdf');
-    const previewBytes = Buffer.from(await previewRes.arrayBuffer());
-    assert.equal(previewBytes.subarray(0, 5).toString('latin1'), '%PDF-');
+    assert.equal(previewRes.status, 401);
+    const previewJson = (await previewRes.json()) as { error: string };
+    assert.equal(previewJson.error, 'UNAUTHORIZED');
   } finally {
     await new Promise<void>((resolve, reject) => {
       server.close((err) => (err ? reject(err) : resolve()));

@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { env } from '../config/env.js';
 import { getSeedTemplates } from '../data/defaultTemplates.js';
 import { getSupabaseAdmin } from '../lib/supabase.js';
+import { requireAuth } from '../middleware/auth.js';
 import { AppError, asyncHandler } from '../middleware/errorHandler.js';
 import { compileLatexProject } from '../services/latexCompiler.js';
 import {
@@ -13,6 +14,7 @@ import {
 } from '../types/domain.js';
 
 export const templatesRouter = Router();
+templatesRouter.use(requireAuth);
 
 interface TemplateRow {
   id: string;

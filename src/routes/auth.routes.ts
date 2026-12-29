@@ -2,7 +2,14 @@ import { Router, type Request } from 'express';
 import { z } from 'zod';
 import { env } from '../config/env.js';
 import { createSupabaseAnonClient, createSupabaseUserClient, getSupabaseAdmin } from '../lib/supabase.js';
-import { loadOrCreateUserProfile, requireAuth, type AuthIdentityLike } from '../middleware/auth.js';
+import {
+  extractProfileDetailsFromPreferences,
+  loadOrCreateUserProfile,
+  normalizeSafeAvatarUrl,
+  optionalAuth,
+  requireAuth,
+  type AuthIdentityLike,
+} from '../middleware/auth.js';
 import { AppError, asyncHandler } from '../middleware/errorHandler.js';
 import { authEndpointLimiter, createSlidingWindowLimiter } from '../middleware/rateLimiter.js';
 import {
@@ -78,6 +85,75 @@ const confirmEmailSchema = z
 const preferencesSchema = z.object({
   theme: z.enum(['light', 'dark']).optional(),
   emailNotifications: z.boolean().optional(),
+  aiLanguage: z
+    .enum(['en-IN', 'en-US', 'hi-IN', 'es-ES', 'fr-FR', 'de-DE', 'ta-IN', 'te-IN', 'bn-IN', 'mr-IN', 'ja-JP'])
+    .optional(),
+});
+
+export const profileUpdateSchema = z.object({
+  name: z.string().trim().min(2, 'Full name must be at least 2 characters.').max(120),
+  avatarUrl: z.string().trim().max(220_000).nullable().optional(),
+  headline: z.string().trim().max(120).optional().default(''),
+  phone: z.string().trim().max(40).optional().default(''),
+  location: z.string().trim().max(120).optional().default(''),
+  bio: z.string().trim().max(500).optional().default(''),
+  linkedinUrl: z.string().trim().max(300).optional().default(''),
+  githubUrl: z.string().trim().max(300).optional().default(''),
+  websiteUrl: z.string().trim().max(300).optional().default(''),
+});
+
+export function sanitizeOptionalProfileLink(raw: string | undefined, fieldLabel: string): string {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return '';
+  if (/^(?:javascript|data|vbscript):/i.test(trimmed)) {
+    throw new AppError(400, 'INVALID_PROFILE_LINK', `${fieldLabel} must use http or https.`);
+  }
+  const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new AppError(400, 'INVALID_PROFILE_LINK', `${fieldLabel} must use http or https.`);
+    }
+    return parsed.toString();
+  } catch (err) {
+    if (err instanceof AppError) throw err;
+    throw new AppError(400, 'INVALID_PROFILE_LINK', `Enter a valid ${fieldLabel}.`);
+  }
+}
+
+export const deleteAccountBodySchema = z.object({
+  reason: z
+    .string()
+    .trim()
+    .min(3, 'Please tell us why you are deleting your account.')
+    .max(240, 'Reason must be 240 characters or fewer.'),
+  details: z
+    .string()
+    .trim()
+    .max(1000, 'Additional feedback must be 1000 characters or fewer.')
+    .optional(),
+});
+
+export const publicFeedbackBodySchema = z.object({
+  rating: z.coerce.number().int().min(1).max(5).default(5),
+  category: z
+    .enum(['general', 'latex', 'ats', 'interviewer', 'jobs', 'feature', 'bug'])
+    .default('general'),
+  name: z.string().trim().max(120).optional().default(''),
+  email: z
+    .string()
+    .trim()
+    .max(160)
+    .refine((val) => !val || emailSchema.safeParse(val).success, {
+      message: 'Enter a valid email address.',
+    })
+    .optional()
+    .default(''),
+  message: z
+    .string()
+    .trim()
+    .min(3, 'Please share at least a few words of feedback.')
+    .max(1000, 'Feedback must be 1000 characters or fewer.'),
 });
 
 const sensitiveAuthLimiter = createSlidingWindowLimiter({
@@ -905,8 +981,240 @@ authRouter.patch(
             typeof nextPrefs.emailNotifications === 'boolean'
               ? nextPrefs.emailNotifications
               : true,
+          ...(typeof (nextPrefs as Record<string, unknown>).aiLanguage === 'string'
+            ? { aiLanguage: String((nextPrefs as Record<string, unknown>).aiLanguage) }
+            : {}),
         },
       },
+    });
+  }),
+);
+
+authRouter.patch(
+  '/profile',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const parsed = profileUpdateSchema.parse(req.body);
+    const currentUser = req.auth!.user;
+    const supabase = getSupabaseAdmin();
+    const { data: existingRow } = await supabase
+      .from('profiles')
+      .select('preferences')
+      .eq('id', currentUser.id)
+      .maybeSingle();
+
+    const storedPrefs = (existingRow?.preferences as Record<string, unknown> | null) ?? {};
+    const nextPrefs: Record<string, unknown> = {
+      ...storedPrefs,
+      theme: storedPrefs.theme ?? currentUser.preferences?.theme ?? 'light',
+      emailNotifications:
+        storedPrefs.emailNotifications ?? currentUser.preferences?.emailNotifications ?? true,
+      ...(currentUser.preferences?.aiLanguage && !storedPrefs.aiLanguage
+        ? { aiLanguage: currentUser.preferences.aiLanguage }
+        : {}),
+    };
+
+    if (parsed.avatarUrl === null || parsed.avatarUrl === '') {
+      delete nextPrefs.avatarUrl;
+      delete nextPrefs.avatar_url;
+      nextPrefs.avatarRemoved = true;
+    } else if (typeof parsed.avatarUrl === 'string') {
+      const normalizedAvatar = normalizeSafeAvatarUrl(parsed.avatarUrl);
+      if (!normalizedAvatar) {
+        throw new AppError(
+          400,
+          'INVALID_AVATAR_URL',
+          'Profile photo must be a valid http/https URL or PNG/JPG/WebP image under 200 KB.',
+        );
+      }
+      nextPrefs.avatarUrl = normalizedAvatar;
+      delete nextPrefs.avatarRemoved;
+    }
+
+    const linkedinUrl = sanitizeOptionalProfileLink(parsed.linkedinUrl, 'LinkedIn URL');
+    const githubUrl = sanitizeOptionalProfileLink(parsed.githubUrl, 'GitHub URL');
+    const websiteUrl = sanitizeOptionalProfileLink(parsed.websiteUrl, 'Portfolio URL');
+
+    const profilePayload: Record<string, string> = {};
+    if (parsed.headline.trim()) profilePayload.headline = parsed.headline.trim();
+    if (parsed.phone.trim()) profilePayload.phone = parsed.phone.trim();
+    if (parsed.location.trim()) profilePayload.location = parsed.location.trim();
+    if (parsed.bio.trim()) profilePayload.bio = parsed.bio.trim();
+    if (linkedinUrl) profilePayload.linkedinUrl = linkedinUrl;
+    if (githubUrl) profilePayload.githubUrl = githubUrl;
+    if (websiteUrl) profilePayload.websiteUrl = websiteUrl;
+
+    if (Object.keys(profilePayload).length > 0) {
+      nextPrefs.profile = profilePayload;
+    } else {
+      delete nextPrefs.profile;
+    }
+
+    const cleanName = parsed.name.trim();
+    const { error } = await supabase
+      .from('profiles')
+      .update({
+        full_name: cleanName,
+        preferences: nextPrefs,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', currentUser.id);
+
+    if (error) {
+      throw new AppError(500, 'PROFILE_UPDATE_FAILED', error.message);
+    }
+
+    await supabase.auth.admin
+      .updateUserById(currentUser.id, {
+        user_metadata: { full_name: cleanName },
+      })
+      .catch(() => {});
+
+    const ip = getClientIp(req);
+    const userAgent = req.get('user-agent') ?? '';
+    await writeAuthAuditLog({
+      userId: currentUser.id,
+      email: currentUser.email,
+      ipAddress: ip,
+      userAgent,
+      eventType: 'profile_updated',
+      detail: 'User updated profile details',
+    });
+
+    const nextAvatar =
+      nextPrefs.avatarRemoved === true
+        ? undefined
+        : normalizeSafeAvatarUrl(nextPrefs.avatarUrl) ??
+          normalizeSafeAvatarUrl(nextPrefs.avatar_url);
+    const nextProfile = extractProfileDetailsFromPreferences(nextPrefs);
+
+    res.json({
+      message: 'Profile saved successfully.',
+      user: {
+        id: currentUser.id,
+        name: cleanName,
+        email: currentUser.email,
+        ...(nextAvatar ? { avatarUrl: nextAvatar } : {}),
+        provider: currentUser.provider,
+        role: currentUser.role,
+        ...(nextProfile ? { profile: nextProfile } : {}),
+        preferences: {
+          theme: nextPrefs.theme === 'dark' ? 'dark' : 'light',
+          emailNotifications:
+            typeof nextPrefs.emailNotifications === 'boolean'
+              ? nextPrefs.emailNotifications
+              : true,
+          ...(typeof nextPrefs.aiLanguage === 'string' && nextPrefs.aiLanguage.trim()
+            ? { aiLanguage: nextPrefs.aiLanguage.trim() }
+            : {}),
+        },
+      },
+    });
+  }),
+);
+
+async function purgeUserStorageObjects(userId: string): Promise<void> {
+  const supabase = getSupabaseAdmin();
+  for (const bucket of ['user-uploads', 'compiled-pdfs'] as const) {
+    try {
+      const { data: items, error } = await supabase.storage.from(bucket).list(userId, { limit: 1000 });
+      if (error || !Array.isArray(items) || items.length === 0) continue;
+      const objectPaths = items
+        .filter((item) => Boolean(item?.name && item.id !== null))
+        .map((item) => `${userId}/${item.name}`);
+      if (objectPaths.length > 0) {
+        await supabase.storage.from(bucket).remove(objectPaths);
+      }
+    } catch {
+      // Best-effort storage cleanup should not block account deletion
+    }
+  }
+}
+
+authRouter.delete(
+  '/account',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const parsed = deleteAccountBodySchema.parse(req.body);
+    const user = req.auth!.user;
+    const ip = getClientIp(req);
+    const userAgent = req.get('user-agent') ?? '';
+    const cleanReason = parsed.reason.trim();
+    const cleanDetails = parsed.details?.trim() || '';
+
+    await purgeUserStorageObjects(user.id);
+
+    const supabase = getSupabaseAdmin();
+    const { error: deleteErr } = await supabase.auth.admin.deleteUser(user.id);
+    if (deleteErr) {
+      throw new AppError(
+        500,
+        'ACCOUNT_DELETE_FAILED',
+        deleteErr.message || 'Unable to delete account right now. Please try again.',
+      );
+    }
+
+    try {
+      const { error: feedbackErr } = await supabase.from('account_deletion_feedback').insert({
+        user_id: user.id,
+        email: user.email,
+        auth_provider: user.provider,
+        reason: cleanReason,
+        details: cleanDetails,
+      });
+      if (feedbackErr && feedbackErr.code !== '42P01' && feedbackErr.code !== 'PGRST205') {
+        console.warn('[froggie-backend] account_deletion_feedback insert failed:', feedbackErr.message);
+      }
+    } catch {
+      // Non-fatal exit feedback insert
+    }
+
+    await defaultLoginRateLimiter.clearOnSuccess(user.email, ip).catch(() => {});
+
+    const auditDetail = cleanDetails
+      ? `Reason: ${cleanReason} | Details: ${cleanDetails}`
+      : `Reason: ${cleanReason}`;
+
+    await writeAuthAuditLog({
+      userId: user.id,
+      email: user.email,
+      ipAddress: ip,
+      userAgent,
+      eventType: 'account_deleted',
+      detail: auditDetail,
+    });
+
+    res.json({
+      deleted: true,
+      email: user.email,
+      message: 'Your Froggie account and associated data have been permanently deleted.',
+    });
+  }),
+);
+
+authRouter.post(
+  '/feedback',
+  sensitiveAuthLimiter,
+  optionalAuth,
+  asyncHandler(async (req, res) => {
+    const parsed = publicFeedbackBodySchema.parse(req.body);
+    const ip = getClientIp(req);
+    const userAgent = req.get('user-agent') ?? '';
+    const senderEmail = parsed.email?.trim().toLowerCase() || req.auth?.user.email || null;
+    const senderName = parsed.name?.trim() || req.auth?.user.name || 'Visitor';
+
+    await writeAuthAuditLog({
+      userId: req.auth?.user.id ?? null,
+      email: senderEmail,
+      ipAddress: ip,
+      userAgent,
+      eventType: 'user_feedback',
+      detail: `[${parsed.rating}★ • ${parsed.category}] ${senderName}: ${parsed.message}`,
+    });
+
+    res.status(201).json({
+      ok: true,
+      message: 'Thank you for your feedback! Froggie received your note.',
     });
   }),
 );

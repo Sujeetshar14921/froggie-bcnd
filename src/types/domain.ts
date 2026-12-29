@@ -7,6 +7,16 @@ export type GroqModelId =
 export type AuthProviderType = 'email' | 'google';
 export type UserRole = 'user' | 'admin';
 
+export interface UserProfileDetails {
+  headline?: string;
+  phone?: string;
+  location?: string;
+  bio?: string;
+  linkedinUrl?: string;
+  githubUrl?: string;
+  websiteUrl?: string;
+}
+
 export interface AuthUser {
   id: string;
   name: string;
@@ -14,9 +24,11 @@ export interface AuthUser {
   avatarUrl?: string;
   provider: AuthProviderType;
   role?: UserRole;
+  profile?: UserProfileDetails;
   preferences?: {
     theme?: 'light' | 'dark';
     emailNotifications?: boolean;
+    aiLanguage?: string;
   };
 }
 

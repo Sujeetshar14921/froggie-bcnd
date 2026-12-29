@@ -1,6 +1,6 @@
 import type { NextFunction, Request, Response } from 'express';
 import { getSupabaseAdmin } from '../lib/supabase.js';
-import type { AuthUser, UserRole } from '../types/domain.js';
+import type { AuthUser, UserProfileDetails, UserRole } from '../types/domain.js';
 import { AppError, asyncHandler } from './errorHandler.js';
 
 export interface AuthenticatedContext {
@@ -21,10 +21,22 @@ export interface AuthIdentityLike {
   identity_data?: Record<string, unknown>;
 }
 
-function normalizeHttpAvatarUrl(raw: unknown): string | undefined {
+const SAFE_IMAGE_DATA_URL_REGEX =
+  /^data:image\/(?:png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i;
+
+export function normalizeSafeAvatarUrl(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
   const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > 1024) return undefined;
+  if (!trimmed) return undefined;
+
+  if (trimmed.startsWith('data:')) {
+    if (trimmed.length <= 220_000 && SAFE_IMAGE_DATA_URL_REGEX.test(trimmed)) {
+      return trimmed;
+    }
+    return undefined;
+  }
+
+  if (trimmed.length > 1024) return undefined;
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
@@ -36,14 +48,45 @@ function normalizeHttpAvatarUrl(raw: unknown): string | undefined {
   return undefined;
 }
 
+export function extractProfileDetailsFromPreferences(
+  rawPrefs: Record<string, unknown> | null | undefined,
+): UserProfileDetails | undefined {
+  const raw = rawPrefs?.profile;
+  if (!raw || typeof raw !== 'object') return undefined;
+  const obj = raw as Record<string, unknown>;
+  const pickText = (val: unknown, maxLen: number) =>
+    typeof val === 'string' && val.trim() ? val.trim().slice(0, maxLen) : undefined;
+  const pickLink = (val: unknown) => {
+    if (typeof val !== 'string' || !val.trim()) return undefined;
+    try {
+      const u = new URL(val.trim());
+      return u.protocol === 'https:' || u.protocol === 'http:' ? u.toString() : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+
+  const result: UserProfileDetails = {
+    ...(pickText(obj.headline, 120) ? { headline: pickText(obj.headline, 120) } : {}),
+    ...(pickText(obj.phone, 40) ? { phone: pickText(obj.phone, 40) } : {}),
+    ...(pickText(obj.location, 120) ? { location: pickText(obj.location, 120) } : {}),
+    ...(pickText(obj.bio, 500) ? { bio: pickText(obj.bio, 500) } : {}),
+    ...(pickLink(obj.linkedinUrl) ? { linkedinUrl: pickLink(obj.linkedinUrl) } : {}),
+    ...(pickLink(obj.githubUrl) ? { githubUrl: pickLink(obj.githubUrl) } : {}),
+    ...(pickLink(obj.websiteUrl) ? { websiteUrl: pickLink(obj.websiteUrl) } : {}),
+  };
+
+  return Object.keys(result).length > 0 ? result : undefined;
+}
+
 export function extractAvatarUrlFromAuthInput(authUserInput: {
   user_metadata?: Record<string, unknown>;
   identities?: AuthIdentityLike[];
 }): string | undefined {
   const fromMeta =
-    normalizeHttpAvatarUrl(authUserInput.user_metadata?.avatar_url) ??
-    normalizeHttpAvatarUrl(authUserInput.user_metadata?.picture) ??
-    normalizeHttpAvatarUrl(authUserInput.user_metadata?.photo_url);
+    normalizeSafeAvatarUrl(authUserInput.user_metadata?.avatar_url) ??
+    normalizeSafeAvatarUrl(authUserInput.user_metadata?.picture) ??
+    normalizeSafeAvatarUrl(authUserInput.user_metadata?.photo_url);
   if (fromMeta) return fromMeta;
 
   const identities = Array.isArray(authUserInput.identities) ? authUserInput.identities : [];
@@ -54,9 +97,9 @@ export function extractAvatarUrlFromAuthInput(authUserInput: {
   for (const identity of prioritized) {
     const idData = identity?.identity_data;
     const fromId =
-      normalizeHttpAvatarUrl(idData?.avatar_url) ??
-      normalizeHttpAvatarUrl(idData?.picture) ??
-      normalizeHttpAvatarUrl(idData?.photo_url);
+      normalizeSafeAvatarUrl(idData?.avatar_url) ??
+      normalizeSafeAvatarUrl(idData?.picture) ??
+      normalizeSafeAvatarUrl(idData?.photo_url);
     if (fromId) return fromId;
   }
   return undefined;
@@ -89,12 +132,16 @@ export async function loadOrCreateUserProfile(authUserInput: {
 
   if (existing) {
     const rawPrefs = (existing.preferences as Record<string, unknown> | null) ?? {};
+    const avatarRemoved = rawPrefs.avatarRemoved === true;
     const storedAvatarUrl =
-      normalizeHttpAvatarUrl(rawPrefs.avatarUrl) ??
-      normalizeHttpAvatarUrl(rawPrefs.avatar_url);
-    const effectiveAvatarUrl = metadataAvatarUrl ?? storedAvatarUrl;
+      normalizeSafeAvatarUrl(rawPrefs.avatarUrl) ??
+      normalizeSafeAvatarUrl(rawPrefs.avatar_url);
+    const effectiveAvatarUrl = avatarRemoved
+      ? undefined
+      : (storedAvatarUrl ?? metadataAvatarUrl);
+    const profileDetails = extractProfileDetailsFromPreferences(rawPrefs);
 
-    if (metadataAvatarUrl && metadataAvatarUrl !== storedAvatarUrl) {
+    if (!avatarRemoved && !storedAvatarUrl && metadataAvatarUrl) {
       await supabase
         .from('profiles')
         .update({
@@ -115,10 +162,14 @@ export async function loadOrCreateUserProfile(authUserInput: {
       ...(effectiveAvatarUrl ? { avatarUrl: effectiveAvatarUrl } : {}),
       provider: existing.auth_provider === 'google' ? 'google' : 'email',
       role: existing.role === 'admin' ? 'admin' : 'user',
+      ...(profileDetails ? { profile: profileDetails } : {}),
       preferences: {
         theme: rawPrefs.theme === 'dark' ? 'dark' : 'light',
         emailNotifications:
           typeof rawPrefs.emailNotifications === 'boolean' ? rawPrefs.emailNotifications : true,
+        ...(typeof rawPrefs.aiLanguage === 'string' && rawPrefs.aiLanguage.trim()
+          ? { aiLanguage: rawPrefs.aiLanguage.trim() }
+          : {}),
       },
     };
   }
@@ -157,9 +208,12 @@ export async function loadOrCreateUserProfile(authUserInput: {
 
   const insertedPrefs = (inserted.preferences as Record<string, unknown> | null) ?? {};
   const finalAvatarUrl =
-    metadataAvatarUrl ??
-    normalizeHttpAvatarUrl(insertedPrefs.avatarUrl) ??
-    normalizeHttpAvatarUrl(insertedPrefs.avatar_url);
+    insertedPrefs.avatarRemoved === true
+      ? undefined
+      : (normalizeSafeAvatarUrl(insertedPrefs.avatarUrl) ??
+          normalizeSafeAvatarUrl(insertedPrefs.avatar_url) ??
+          metadataAvatarUrl);
+  const insertedProfileDetails = extractProfileDetailsFromPreferences(insertedPrefs);
 
   return {
     id: inserted.id as string,
@@ -168,12 +222,16 @@ export async function loadOrCreateUserProfile(authUserInput: {
     ...(finalAvatarUrl ? { avatarUrl: finalAvatarUrl } : {}),
     provider: inserted.auth_provider === 'google' ? 'google' : 'email',
     role: inserted.role === 'admin' ? 'admin' : 'user',
+    ...(insertedProfileDetails ? { profile: insertedProfileDetails } : {}),
     preferences: {
       theme: insertedPrefs.theme === 'dark' ? 'dark' : 'light',
       emailNotifications:
         typeof insertedPrefs.emailNotifications === 'boolean'
           ? insertedPrefs.emailNotifications
           : true,
+      ...(typeof insertedPrefs.aiLanguage === 'string' && insertedPrefs.aiLanguage.trim()
+        ? { aiLanguage: insertedPrefs.aiLanguage.trim() }
+        : {}),
     },
   };
 }
