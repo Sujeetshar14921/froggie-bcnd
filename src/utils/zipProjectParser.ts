@@ -2,8 +2,8 @@ import zlib from 'node:zlib';
 import {
   type DocumentKind,
   inferDocumentKind,
+  MAIN_ENTRY_FILE,
   type ProjectFile,
-  RESUME_ENTRY_FILE,
 } from '../types/domain.js';
 
 export interface ParsedLatexZipProject {
@@ -60,7 +60,7 @@ function unwrapCommonRootFolder(paths: string[]): string | null {
 function selectEntryFilePath(files: ProjectFile[]): string {
   const texFiles = files.filter((f) => /\.tex$/i.test(f.path));
   if (texFiles.length === 0) {
-    return files[0]?.path || RESUME_ENTRY_FILE;
+    return files[0]?.path || MAIN_ENTRY_FILE;
   }
 
   const rootTexFiles = texFiles.filter((f) => !f.path.includes('/'));
@@ -68,6 +68,9 @@ function selectEntryFilePath(files: ProjectFile[]): string {
 
   const exactMatch = (pattern: RegExp) =>
     pool.find((f) => pattern.test(f.path.split('/').pop() ?? f.path));
+
+  const mainExact = exactMatch(/^main\.tex$/i);
+  if (mainExact) return mainExact.path;
 
   const coverExact = exactMatch(/^cover[-_ ]?letter\.tex$/i);
   if (coverExact) return coverExact.path;

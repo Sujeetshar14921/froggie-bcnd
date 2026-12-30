@@ -2,8 +2,8 @@ import { getSupabaseAdmin } from '../lib/supabase.js';
 import { AppError } from '../middleware/errorHandler.js';
 import {
   inferDocumentKind,
+  MAIN_ENTRY_FILE,
   type ProjectFile,
-  RESUME_ENTRY_FILE,
   type ResumeDocument,
   type ResumeFormValues,
   type SectionId,
@@ -65,7 +65,7 @@ const EMPTY_DATA: ResumeFormValues = {
 
 export function mapRowToResumeDocument(row: ResumeRow): ResumeDocument {
   const rawData = (row.data && typeof row.data === 'object' ? row.data : {}) as Partial<ResumeFormValues>;
-  const entryFile = row.entry_file || RESUME_ENTRY_FILE;
+  const entryFile = row.entry_file || MAIN_ENTRY_FILE;
   const rawFiles = Array.isArray(row.files) ? (row.files as ProjectFile[]) : [];
   const sampleLatex = rawFiles.map((f) => f.content ?? '').join('\n');
   return {
@@ -80,9 +80,9 @@ export function mapRowToResumeDocument(row: ResumeRow): ResumeDocument {
     ...(row.linked_resume_id ? { linkedResumeId: row.linked_resume_id } : {}),
     ...(row.parent_resume_id ? { parentResumeId: row.parent_resume_id } : {}),
     ...(row.tailored_for_role ? { tailoredForRole: row.tailored_for_role } : {}),
-    template: row.template || 'classic',
+    template: row.template || 'blank',
     entryFile,
-    folders: Array.isArray(row.folders) ? (row.folders as string[]) : ['sections'],
+    folders: Array.isArray(row.folders) ? (row.folders as string[]) : [],
     files: Array.isArray(row.files) ? (row.files as ResumeDocument['files']) : [],
     sectionOrder:
       Array.isArray(row.section_order) && row.section_order.length > 0

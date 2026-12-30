@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { env } from '../config/env.js';
-import { type ProjectFile, RESUME_ENTRY_FILE } from '../types/domain.js';
+import { MAIN_ENTRY_FILE, type ProjectFile } from '../types/domain.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -168,7 +168,7 @@ function countPdfPagesHeuristic(pdfBuffer: Buffer): number {
 
 export function validateLatexDiagnostics(
   source: string,
-  entryLabel = RESUME_ENTRY_FILE,
+  entryLabel = MAIN_ENTRY_FILE,
 ): LatexCompileDiagnostic | null {
   const normalized = source.replace(/\r\n?/g, '\n');
   const lines = normalized.split('\n');
@@ -413,8 +413,8 @@ export async function compileLatexProject(
 ): Promise<CompileLatexProjectResult> {
   const started = Date.now();
   const normalizedEntry =
-    sanitizeProjectRelativePath(input.entryFile || RESUME_ENTRY_FILE) ?? RESUME_ENTRY_FILE;
-  const safeEntryFile = /\.tex$/i.test(normalizedEntry) ? normalizedEntry : RESUME_ENTRY_FILE;
+    sanitizeProjectRelativePath(input.entryFile || MAIN_ENTRY_FILE) ?? MAIN_ENTRY_FILE;
+  const safeEntryFile = /\.tex$/i.test(normalizedEntry) ? normalizedEntry : MAIN_ENTRY_FILE;
   const pdfFileName = path.posix.basename(safeEntryFile).replace(/\.tex$/i, '.pdf');
 
   const inputFiles: ProjectFile[] = [];

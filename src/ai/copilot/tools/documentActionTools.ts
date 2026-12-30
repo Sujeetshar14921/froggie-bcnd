@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { env } from '../../../config/env.js';
 import { getSupabaseAdmin } from '../../../lib/supabase.js';
-import { RESUME_ENTRY_FILE, resolveDocumentKindFromEntryFile, type ResumeDocument } from '../../../types/domain.js';
+import { MAIN_ENTRY_FILE, resolveDocumentKindFromEntryFile, type ResumeDocument } from '../../../types/domain.js';
 import { deleteUserSourceChunks, indexUserAtsReport, indexUserResume, scheduleBackgroundIndex } from '../../rag/ragStore.js';
 import { generateCoverLetterWithAi, rebuildResumeLatexFiles, tailorResumeWithAi } from '../../services/atsAiService.js';
 import { fixLatexWithAi } from '../../services/latexAiService.js';
@@ -430,7 +430,7 @@ export async function executeDocumentActionTool(
         const nextDoc: ResumeDocument = structuredClone(doc);
         const files = [...(nextDoc.files ?? [])];
         const folders = [...(nextDoc.folders ?? [])];
-        const entryFile = nextDoc.entryFile || RESUME_ENTRY_FILE;
+        const entryFile = nextDoc.entryFile || MAIN_ENTRY_FILE;
 
         if (op === 'create_file') {
           resolvedPath = normalizeTex(rawPath);
@@ -731,8 +731,8 @@ export async function executeDocumentActionTool(
           parent_resume_id: doc.id,
           tailored_for_role: result.targetRole,
           template: savedDoc.template,
-          entry_file: savedDoc.entryFile ?? RESUME_ENTRY_FILE,
-          folders: savedDoc.folders ?? ['sections'],
+          entry_file: savedDoc.entryFile ?? MAIN_ENTRY_FILE,
+          folders: savedDoc.folders ?? [],
           files: savedDoc.files ?? [],
           section_order: savedDoc.sectionOrder,
           section_labels: savedDoc.sectionLabels ?? {},
@@ -814,7 +814,7 @@ export async function executeDocumentActionTool(
       const requestedPath =
         typeof rawArgs.filePath === 'string' && rawArgs.filePath.trim()
           ? rawArgs.filePath.trim()
-          : ctx.uiContext?.activeFilePath || doc.entryFile || RESUME_ENTRY_FILE;
+          : ctx.uiContext?.activeFilePath || doc.entryFile || MAIN_ENTRY_FILE;
       const targetFile =
         (doc.files ?? []).find((f) => f.path === requestedPath) ?? (doc.files ?? [])[0];
       if (!targetFile) {
@@ -900,7 +900,7 @@ export async function executeDocumentActionTool(
           confirmationId,
           toolName: 'delete_document',
           title: `Delete "${doc.title}"?`,
-          description: `This permanently removes "${doc.title}" (${doc.entryFile ?? RESUME_ENTRY_FILE}) and its files.`,
+          description: `This permanently removes "${doc.title}" (${doc.entryFile ?? MAIN_ENTRY_FILE}) and its files.`,
           dangerLevel: 'high',
           arguments: {
             documentId: doc.id,
@@ -925,7 +925,7 @@ export async function executeDocumentActionTool(
           .eq('user_id', ctx.userId);
       }
 
-      const docKind = resolveDocumentKindFromEntryFile(doc.entryFile);
+      const docKind = doc.documentKind || resolveDocumentKindFromEntryFile(doc.entryFile);
       scheduleBackgroundIndex('copilot-doc-delete', () =>
         deleteUserSourceChunks(
           ctx.userId,

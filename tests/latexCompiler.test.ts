@@ -6,6 +6,9 @@ import zlib from 'node:zlib';
 process.env.NODE_ENV = 'test';
 
 const { createApp } = await import('../src/app.js');
+const { getAllBuiltInTemplates } = await import('../src/data/defaultTemplates.js');
+const { mapTemplateRow } = await import('../src/routes/templates.routes.js');
+const { resolveBuiltInTemplateDocumentKind } = await import('../src/types/domain.js');
 const {
   compileLatexProject,
   parseTexCompilerError,
@@ -189,4 +192,134 @@ test('HTTP POST /api/latex/compile and GET /templates/:id/preview.pdf reject una
       server.close((err) => (err ? reject(err) : resolve()));
     });
   }
+});
+
+test('getAllBuiltInTemplates exposes 92 main.tex templates across 7 categories and compiles extended document kinds cleanly', async () => {
+  const all = getAllBuiltInTemplates();
+  assert.equal(all.length, 92);
+  const uniqueIds = new Set(all.map((t) => t.id));
+  assert.equal(uniqueIds.size, 92);
+
+  const byKind = new Map<string, number>();
+  for (const tpl of all) {
+    assert.equal(tpl.entry_file, 'main.tex', `${tpl.id} must use main.tex as entry_file`);
+    assert.equal(
+      tpl.thumbnail_url,
+      null,
+      `${tpl.id} should render real live PDF preview instead of missing static PNG path`,
+    );
+    assert.ok(
+      tpl.files.some((f) => f.path === 'main.tex'),
+      `${tpl.id} files array must include main.tex`,
+    );
+    const kind = resolveBuiltInTemplateDocumentKind({
+      id: tpl.id,
+      category: tpl.category,
+      entryFile: tpl.entry_file,
+      documentKind: tpl.document_kind,
+    });
+    byKind.set(kind, (byKind.get(kind) ?? 0) + 1);
+  }
+  assert.equal(byKind.get('resume'), 20);
+  assert.equal(byKind.get('cover-letter'), 10);
+  assert.equal(byKind.get('research-paper'), 15);
+  assert.equal(byKind.get('book'), 15);
+  assert.equal(byKind.get('academic'), 15);
+  assert.equal(byKind.get('presentation'), 15);
+  assert.equal(byKind.get('certificate'), 2);
+
+  for (const sampleId of [
+    'rp-ieee-two-col',
+    'bk-oreilly-systems',
+    'ac-phd-dissertation',
+    'pr-metropolis-slate',
+    'ct-emerald-excellence',
+    'ct-royal-completion',
+  ]) {
+    const tpl = all.find((t) => t.id === sampleId);
+    assert.ok(tpl, `Missing template ${sampleId}`);
+    const compiled = await compileLatexProject({
+      files: tpl.files,
+      entryFile: tpl.entry_file,
+      returnPdf: true,
+    });
+    assert.equal(compiled.success, true, `${sampleId}: ${compiled.diagnostic?.title ?? compiled.log}`);
+    assert.ok(
+      compiled.pdfBuffer && compiled.pdfBuffer.subarray(0, 5).toString('latin1') === '%PDF-',
+      `${sampleId} did not output PDF bytes`,
+    );
+  }
+
+  const sanitizedLegacyRow = mapTemplateRow({
+    id: 'classic',
+    name: 'Classic',
+    description: null,
+    category: 'Simple & ATS',
+    thumbnail_url: '/template-thumbs/classic.png',
+    tex_source: null,
+    files: [],
+    entry_file: 'main.tex',
+    folders: [],
+    accent_hex: '#171D16',
+    supports_photo: false,
+    is_published: true,
+    updated_at: null,
+  });
+  assert.equal(sanitizedLegacyRow.thumbnailUrl, undefined);
+
+  const validHttpRow = mapTemplateRow({
+    id: 'custom-thumb',
+    name: 'Custom',
+    description: null,
+    category: 'Simple & ATS',
+    thumbnail_url: 'https://cdn.example.com/thumb.png',
+    tex_source: null,
+    files: [],
+    entry_file: 'main.tex',
+    folders: [],
+    accent_hex: '#171D16',
+    supports_photo: false,
+    is_published: true,
+    updated_at: null,
+  });
+  assert.equal(validHttpRow.thumbnailUrl, 'https://cdn.example.com/thumb.png');
+
+  const directDbPaperRow = mapTemplateRow({
+    id: 'custom-neuro-paper',
+    name: 'Neuroscience Journal Paper',
+    description: null,
+    category: 'Research Papers',
+    document_kind: 'resume',
+    thumbnail_url: null,
+    tex_source: '\\documentclass{article}\n\\begin{document}\n\\begin{abstract}Hello\\end{abstract}\n\\end{document}',
+    files: null,
+    entry_file: 'main.tex',
+    folders: [],
+    accent_hex: '#1E3A5F',
+    supports_photo: false,
+    is_published: true,
+    updated_at: '2026-12-31T00:00:00Z',
+  });
+  assert.equal(directDbPaperRow.documentKind, 'research-paper');
+  assert.equal(directDbPaperRow.files?.[0]?.path, 'main.tex');
+
+  const directDbCustomEntryRow = mapTemplateRow({
+    id: 'custom-deck',
+    name: 'Custom Keynotes',
+    description: null,
+    category: 'Presentations',
+    document_kind: 'resume',
+    thumbnail_url: null,
+    tex_source: null,
+    files: [{ path: 'slides/deck.tex', content: '\\documentclass{beamer}\\begin{document}\\begin{frame}Hi\\end{frame}\\end{document}' }],
+    entry_file: 'main.tex',
+    folders: [],
+    accent_hex: '#0F172A',
+    supports_photo: false,
+    is_published: true,
+    updated_at: null,
+  });
+  assert.equal(directDbCustomEntryRow.documentKind, 'presentation');
+  assert.equal(directDbCustomEntryRow.entryFile, 'slides/deck.tex');
+  assert.deepEqual(directDbCustomEntryRow.folders, ['slides']);
 });

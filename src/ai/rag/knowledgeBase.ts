@@ -35,7 +35,8 @@ const RAW_KNOWLEDGE_ENTRIES: RawKnowledgeEntry[] = [
     title: 'LaTeX Project Structure, Main File Naming & Multiple Images (avatar.jpg/png)',
     content: [
       'Main Entry File Rules in Froggie Studio:',
-      '- Standard resumes use resume.tex as the primary entry file; cover letters use cover-letter.tex; custom documents keep their named entry file.',
+      '- Blank new projects and all built-in templates open with main.tex as their main entry file while keeping each template folder layout intact (sections/, chapters/, slides/).',
+      '- Users can create any document type (resumes, cover letters, research papers, books, academic docs, 16:9 presentations, certificates) without file or folder restrictions.',
       '- Uploading external Overleaf ZIP projects preserves .cls/.sty packages, sections/, and multiple image assets.',
       '- Multiple images can be uploaded per project: specifically naming a portrait file avatar.jpg or avatar.png binds it automatically as the template profile photo.',
       '- Other uploaded filenames (e.g., signature.png, company-logo.png, qr.png) remain in the project files tree for manual \\includegraphics{...} references.',

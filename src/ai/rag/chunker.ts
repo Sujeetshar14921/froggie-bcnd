@@ -71,7 +71,7 @@ export function buildResumeChunks(doc: ResumeDocument): IndexedChunkInput[] {
     sections.push({
       label: 'Profile & Summary',
       body: [
-        `Document: ${doc.title} (${docKind}, entry: ${doc.entryFile ?? 'resume.tex'}, template: ${doc.template})`,
+        `Document: ${doc.title} (${docKind}, entry: ${doc.entryFile ?? 'main.tex'}, template: ${doc.template})`,
         p.fullName ? `Name: ${p.fullName}` : '',
         p.headline ? `Headline: ${p.headline}` : '',
         p.location ? `Location: ${p.location}` : '',
@@ -133,7 +133,7 @@ export function buildResumeChunks(doc: ResumeDocument): IndexedChunkInput[] {
     for (const [idx, piece] of chunkTextDocument(latexPlain, 950, 100).slice(0, 6).entries()) {
       sections.push({
         label: `LaTeX Source Part ${idx + 1}`,
-        body: `Document: ${doc.title} (${doc.entryFile ?? 'resume.tex'})\n${piece}`,
+        body: `Document: ${doc.title} (${doc.entryFile ?? 'main.tex'})\n${piece}`,
       });
     }
   }
@@ -154,7 +154,7 @@ export function buildResumeChunks(doc: ResumeDocument): IndexedChunkInput[] {
           documentId: doc.id,
           documentTitle: doc.title,
           documentKind: docKind,
-          entryFile: doc.entryFile ?? 'resume.tex',
+          entryFile: doc.entryFile ?? 'main.tex',
           template: doc.template,
           section: sec.label,
         },

@@ -3,11 +3,18 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { env } from '../config/env.js';
 import {
+  getAcademicSeedTemplates,
+  getAllBuiltInTemplates,
+  getBookSeedTemplates,
+  getCertificateSeedTemplates,
   getCoverLetterSeedTemplates,
+  getPresentationSeedTemplates,
+  getResearchPaperSeedTemplates,
   getSeedTemplates,
   type SeedTemplateRecord,
 } from '../data/defaultTemplates.js';
 import { getSupabaseAdmin } from '../lib/supabase.js';
+import { resolveBuiltInTemplateDocumentKind } from '../types/domain.js';
 
 function sqlString(val: string | null): string {
   if (val === null) return 'null';
@@ -59,7 +66,7 @@ function buildSqlMigrationContent(records: SeedTemplateRecord[]): string {
       '  name = excluded.name,',
       '  description = excluded.description,',
       '  category = excluded.category,',
-      '  thumbnail_url = coalesce(public.templates.thumbnail_url, excluded.thumbnail_url),',
+      "  thumbnail_url = case when public.templates.thumbnail_url like 'http%' then public.templates.thumbnail_url else excluded.thumbnail_url end,",
       '  tex_source = excluded.tex_source,',
       '  files = excluded.files,',
       '  entry_file = excluded.entry_file,',
@@ -77,9 +84,18 @@ function buildSqlMigrationContent(records: SeedTemplateRecord[]): string {
 }
 
 async function main() {
-  const templates = getSeedTemplates();
-  const resumeTemplates = templates.filter((t) => t.entry_file !== 'cover-letter.tex');
+  const allTemplates = getAllBuiltInTemplates();
+  const resumeTemplates = getSeedTemplates().filter(
+    (t) => t.document_kind === 'resume' || !t.id.startsWith('cl-'),
+  );
   const coverTemplates = getCoverLetterSeedTemplates();
+  const extendedDocumentTemplates = [
+    ...getResearchPaperSeedTemplates(),
+    ...getBookSeedTemplates(),
+    ...getAcademicSeedTemplates(),
+    ...getPresentationSeedTemplates(),
+  ];
+  const certificateTemplates = getCertificateSeedTemplates();
   const writeSqlOnly = process.argv.includes('--write-sql-only');
 
   const currentDir = path.dirname(fileURLToPath(import.meta.url));
@@ -91,6 +107,15 @@ async function main() {
     currentDir,
     '../../supabase/migrations/004_seed_10_cover_letter_templates.sql',
   );
+  const extendedSqlOutPath = path.resolve(
+    currentDir,
+    '../../supabase/migrations/010_seed_60_document_templates.sql',
+  );
+  const unifiedSqlOutPath = path.resolve(
+    currentDir,
+    '../../supabase/migrations/011_main_tex_and_certificate_templates.sql',
+  );
+
   await fs.writeFile(resumeSqlOutPath, buildSqlMigrationContent(resumeTemplates), 'utf8');
   console.log(
     `[seedTemplates] Generated ${resumeTemplates.length} Resume templates SQL -> ${resumeSqlOutPath}`,
@@ -110,6 +135,91 @@ async function main() {
   await fs.writeFile(sqlOutPath, coverSqlContent, 'utf8');
   console.log(
     `[seedTemplates] Generated ${coverTemplates.length} Cover Letter templates SQL -> ${sqlOutPath}`,
+  );
+
+  const buildTypedSqlRows = (list: SeedTemplateRecord[]) =>
+    list.map((tpl) => {
+      const kind = resolveBuiltInTemplateDocumentKind({
+        id: tpl.id,
+        category: tpl.category,
+        entryFile: tpl.entry_file,
+        documentKind: tpl.document_kind,
+      });
+      return [
+        'insert into public.templates (',
+        '  id, name, description, category, document_kind, thumbnail_url, tex_source, files,',
+        '  entry_file, folders, accent_hex, secondary_hex, supports_photo, is_published, updated_at',
+        ') values (',
+        `  ${sqlString(tpl.id)},`,
+        `  ${sqlString(tpl.name)},`,
+        `  ${sqlString(tpl.description)},`,
+        `  ${sqlString(tpl.category)},`,
+        `  ${sqlString(kind)},`,
+        `  ${sqlString(tpl.thumbnail_url)},`,
+        `  ${sqlString(tpl.tex_source)},`,
+        `  ${sqlString(JSON.stringify(tpl.files))}::jsonb,`,
+        `  ${sqlString(tpl.entry_file)},`,
+        `  ${sqlString(JSON.stringify(tpl.folders))}::jsonb,`,
+        `  ${sqlString(tpl.accent_hex)},`,
+        `  ${sqlString(tpl.secondary_hex)},`,
+        `  ${tpl.supports_photo ? 'true' : 'false'},`,
+        `  ${tpl.is_published ? 'true' : 'false'},`,
+        '  now()',
+        ')',
+        'on conflict (id) do update set',
+        '  name = excluded.name,',
+        '  description = excluded.description,',
+        '  category = excluded.category,',
+        '  document_kind = excluded.document_kind,',
+        "  thumbnail_url = case when public.templates.thumbnail_url like 'http%' then public.templates.thumbnail_url else excluded.thumbnail_url end,",
+        '  tex_source = excluded.tex_source,',
+        '  files = excluded.files,',
+        '  entry_file = excluded.entry_file,',
+        '  folders = excluded.folders,',
+        '  accent_hex = excluded.accent_hex,',
+        '  secondary_hex = excluded.secondary_hex,',
+        '  supports_photo = excluded.supports_photo,',
+        '  is_published = excluded.is_published,',
+        '  updated_at = now();',
+        '',
+      ].join('\n');
+    });
+
+  const extendedHeader = [
+    '-- Froggie Platform — Seed 60 Research Paper, Book, Academic Document, and Presentation Templates',
+    '-- 15 rp-* (Research Paper), 15 bk-* (Book), 15 ac-* (Academic Document), 15 pr-* (16:9 Presentation)',
+    '',
+    'alter table public.templates',
+    "  add column if not exists document_kind text not null default 'resume';",
+    '',
+  ];
+  const extendedSqlContent = [
+    ...extendedHeader,
+    ...buildTypedSqlRows(extendedDocumentTemplates),
+  ].join('\n');
+  await fs.writeFile(extendedSqlOutPath, extendedSqlContent, 'utf8');
+  console.log(
+    `[seedTemplates] Generated ${extendedDocumentTemplates.length} Document templates SQL -> ${extendedSqlOutPath}`,
+  );
+
+  const unifiedHeader = [
+    '-- Froggie Platform — Standardize all 92 templates onto main.tex entry & add 2 Certificate templates (ct-*)',
+    '-- Preserves every template folder & file layout while unifying entry_file = main.tex and explicit document_kind.',
+    '',
+    'alter table public.templates',
+    "  add column if not exists document_kind text not null default 'resume';",
+    '',
+    "alter table public.resume_projects alter column entry_file set default 'main.tex';",
+    "alter table public.resume_projects alter column document_kind set default 'document';",
+    '',
+  ];
+  const unifiedSqlContent = [
+    ...unifiedHeader,
+    ...buildTypedSqlRows([...allTemplates]),
+  ].join('\n');
+  await fs.writeFile(unifiedSqlOutPath, unifiedSqlContent, 'utf8');
+  console.log(
+    `[seedTemplates] Generated ${allTemplates.length} Unified main.tex + ${certificateTemplates.length} Certificate templates SQL -> ${unifiedSqlOutPath}`,
   );
 
   if (writeSqlOnly) {
@@ -136,7 +246,7 @@ async function main() {
   }
 
   const nowIso = new Date().toISOString();
-  const payload = templates.map((t) => ({
+  const payload = allTemplates.map((t) => ({
     ...t,
     thumbnail_url: existingHttpThumbs.get(t.id) ?? t.thumbnail_url,
     updated_at: nowIso,

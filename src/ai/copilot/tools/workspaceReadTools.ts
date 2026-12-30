@@ -1,7 +1,7 @@
 import { env } from '../../../config/env.js';
 import { getSupabaseAdmin } from '../../../lib/supabase.js';
 import { summarizeJobApplications } from '../../../services/jobRepo.js';
-import { RESUME_ENTRY_FILE, resolveDocumentKindFromEntryFile } from '../../../types/domain.js';
+import { MAIN_ENTRY_FILE, resolveDocumentKindFromEntryFile } from '../../../types/domain.js';
 import { retrieveHybridContext } from '../../rag/ragStore.js';
 import type { AiToolDefinition } from '../../types.js';
 import {
@@ -133,8 +133,8 @@ export async function executeWorkspaceReadTool(
         documents: docs.map((d) => ({
           id: d.id,
           title: d.title,
-          documentKind: resolveDocumentKindFromEntryFile(d.entryFile),
-          entryFile: d.entryFile ?? RESUME_ENTRY_FILE,
+          documentKind: d.documentKind || resolveDocumentKindFromEntryFile(d.entryFile),
+          entryFile: d.entryFile ?? MAIN_ENTRY_FILE,
           template: d.template,
           tailoredForRole: d.tailoredForRole ?? null,
           filesCount: (d.files ?? []).length,
@@ -151,20 +151,21 @@ export async function executeWorkspaceReadTool(
       if (!doc) {
         return { found: false, message: 'No saved resume or document found in your workspace.' };
       }
+      const docKind = doc.documentKind || resolveDocumentKindFromEntryFile(doc.entryFile);
       pushCitation(ctx, {
         id: `doc:${doc.id}`,
         scope: 'user',
-        sourceType: resolveDocumentKindFromEntryFile(doc.entryFile),
+        sourceType: docKind,
         sourceId: doc.id,
         title: doc.title,
-        snippet: doc.data.summary.slice(0, 200) || `Entry file: ${doc.entryFile ?? RESUME_ENTRY_FILE}`,
+        snippet: doc.data.summary.slice(0, 200) || `Entry file: ${doc.entryFile ?? MAIN_ENTRY_FILE}`,
       });
       return {
         found: true,
         id: doc.id,
         title: doc.title,
-        documentKind: resolveDocumentKindFromEntryFile(doc.entryFile),
-        entryFile: doc.entryFile ?? RESUME_ENTRY_FILE,
+        documentKind: docKind,
+        entryFile: doc.entryFile ?? MAIN_ENTRY_FILE,
         template: doc.template,
         data: doc.data,
         files: (doc.files ?? []).map((f) => ({

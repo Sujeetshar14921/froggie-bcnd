@@ -2,7 +2,7 @@ import { env } from '../../../config/env.js';
 import { getUserJobById, listUserJobs } from '../../../services/jobRepo.js';
 import { getUserResumeById, listUserResumes } from '../../../services/resumeRepo.js';
 import {
-  RESUME_ENTRY_FILE,
+  MAIN_ENTRY_FILE,
   resolveDocumentKindFromEntryFile,
   type JobApplication,
   type ResumeDocument,
@@ -71,7 +71,7 @@ export async function resolveTargetResume(
   const all = await getResumes(ctx);
   if (all.length === 0) return null;
   const preferredResume = all.find(
-    (d) => resolveDocumentKindFromEntryFile(d.entryFile ?? RESUME_ENTRY_FILE) === 'resume',
+    (d) => (d.documentKind || resolveDocumentKindFromEntryFile(d.entryFile ?? MAIN_ENTRY_FILE)) === 'resume',
   );
   return preferredResume ?? all[0];
 }

@@ -20,7 +20,7 @@ import {
   type ResumeRow,
 } from '../services/resumeRepo.js';
 import {
-  RESUME_ENTRY_FILE,
+  MAIN_ENTRY_FILE,
   resolveDocumentKindFromEntryFile,
   type ResumeDocument,
 } from '../types/domain.js';
@@ -43,10 +43,13 @@ const DEFAULT_SECTION_ORDER: ResumeDocument['sectionOrder'] = [
   'achievements',
 ];
 
-function toDbDocumentKind(entryFileOrKind: string): 'resume' | 'cover-letter' {
-  return resolveDocumentKindFromEntryFile(entryFileOrKind) === 'cover-letter'
-    ? 'cover-letter'
-    : 'resume';
+function toDbDocumentKind(kindOrEntryFile: string): string {
+  const trimmed = kindOrEntryFile.trim().toLowerCase();
+  if (!trimmed) return 'document';
+  if (/\.tex$/i.test(trimmed)) {
+    return resolveDocumentKindFromEntryFile(trimmed);
+  }
+  return trimmed;
 }
 
 export const resumesRouter = Router();
@@ -151,9 +154,9 @@ const createResumeSchema = z.object({
   linkedResumeId: z.string().trim().optional(),
   parentResumeId: z.string().trim().optional(),
   tailoredForRole: z.string().trim().optional(),
-  template: z.string().trim().min(1).max(80).default('classic'),
-  entryFile: z.string().trim().min(1).max(160).default(RESUME_ENTRY_FILE),
-  folders: z.array(z.string()).default(['sections']),
+  template: z.string().trim().min(1).max(80).default('blank'),
+  entryFile: z.string().trim().min(1).max(160).default(MAIN_ENTRY_FILE),
+  folders: z.array(z.string()).default([]),
   files: z.array(projectFileSchema).default([]),
   sectionOrder: z.array(z.string()).default([
     'personal',
@@ -185,60 +188,33 @@ const patchResumeSchema = z.object({
   data: resumeDataSchema,
 });
 
-function buildNeutralMainTex(title: string, name: string, email: string): string {
-  const displayName = name.trim() || 'Your Name';
-  const contact = email.trim() || 'email@example.com';
+function buildNeutralMainTex(title: string): string {
+  const cleanTitle = title.trim().replace(/([&%$#_{}])/g, '\\$1') || 'Untitled Document';
   return [
-    `% Froggie Resume: ${title}`,
+    `% Froggie Studio Document: ${title.trim() || 'Untitled Document'}`,
     '\\documentclass[10pt,a4paper]{article}',
-    '\\usepackage[margin=0.6in]{geometry}',
-    '\\usepackage{hyperref}',
+    '\\usepackage[margin=0.8in]{geometry}',
+    '\\usepackage{xcolor}',
+    '\\usepackage[hidelinks]{hyperref}',
+    '\\setlength{\\parindent}{0pt}',
+    '',
     '\\begin{document}',
     '',
-    '\\begin{center}',
-    `  {\\LARGE \\textbf{${displayName}}} \\\\`,
-    `  ${contact}`,
-    '\\end{center}',
+    `{\\fontsize{17}{21}\\selectfont\\sffamily ${cleanTitle}}`,
     '',
-    '\\input{sections/summary}',
-    '\\input{sections/experience}',
-    '\\input{sections/projects}',
-    '\\input{sections/skills}',
-    '\\input{sections/education}',
+    '\\vspace{6pt}',
+    'Write your LaTeX content here...',
     '',
     '\\end{document}',
     '',
   ].join('\n');
 }
 
-function buildNeutralProjectFiles(title: string, name: string, email: string): ResumeDocument['files'] {
-  return [
-    { path: RESUME_ENTRY_FILE, content: buildNeutralMainTex(title, name, email) },
-    {
-      path: 'sections/summary.tex',
-      content: '\\section*{Summary}\nWrite a concise 2-line summary highlighting your role, experience, and core skills.\n',
-    },
-    {
-      path: 'sections/experience.tex',
-      content:
-        '\\section*{Experience}\n\\textbf{Role Title --- Company Name} \\hfill Jan 2025 -- Present\n\\begin{itemize}\n  \\item Describe a measurable engineering achievement with latency, scale, or impact metrics.\n\\end{itemize}\n',
-    },
-    {
-      path: 'sections/projects.tex',
-      content:
-        '\\section*{Projects}\n\\textbf{Project Name} (Tech Stack) \\\\\nSummarize the problem solved, architecture, and outcome.\n',
-    },
-    {
-      path: 'sections/skills.tex',
-      content:
-        '\\section*{Skills}\n\\textbf{Languages:} \\\\\n\\textbf{Frameworks:} \\\\\n\\textbf{Tools:}\n',
-    },
-    {
-      path: 'sections/education.tex',
-      content:
-        '\\section*{Education}\n\\textbf{University / Institute} \\hfill 2022 -- 2026 \\\\\nDegree in Computer Science\n',
-    },
-  ];
+function buildNeutralProjectFiles(
+  title: string,
+  entryFile = MAIN_ENTRY_FILE,
+): ResumeDocument['files'] {
+  return [{ path: entryFile || MAIN_ENTRY_FILE, content: buildNeutralMainTex(title) }];
 }
 
 resumesRouter.get(
@@ -328,10 +304,11 @@ resumesRouter.post(
           id,
           user_id: userId,
           title: parsed.title,
-          document_kind:
-            parsed.documentKind === 'cover-letter'
-              ? 'cover-letter'
-              : toDbDocumentKind(parsed.entryFile),
+          document_kind: toDbDocumentKind(
+            parsed.documentKind === 'cover-letter' || parsed.documentKind
+              ? parsed.documentKind
+              : parsed.entryFile,
+          ),
           linked_resume_id: null,
           parent_resume_id: null,
           tailored_for_role: null,
@@ -367,11 +344,19 @@ resumesRouter.post(
     const userId = req.auth!.user.id;
     const supabase = getSupabaseAdmin();
 
-    const resolvedKind = resolveDocumentKindFromEntryFile(parsed.entryFile);
+    const resolvedKind = toDbDocumentKind(
+      parsed.documentKind || resolveDocumentKindFromEntryFile(parsed.entryFile),
+    );
+    const idPrefix =
+      resolvedKind === 'cover-letter'
+        ? 'cover'
+        : resolvedKind === 'main' || resolvedKind === 'document'
+          ? 'doc'
+          : resolvedKind;
     const id =
       parsed.id && !parsed.id.includes('..')
         ? parsed.id
-        : `${resolvedKind === 'cover-letter' ? 'cover' : resolvedKind}-${crypto.randomUUID().slice(0, 12)}`;
+        : `${idPrefix}-${crypto.randomUUID().slice(0, 12)}`;
 
     const initialData = parsed.data ?? {
       personal: {
@@ -396,11 +381,12 @@ resumesRouter.post(
     const files =
       parsed.files.length > 0
         ? parsed.files
-        : buildNeutralProjectFiles(
-            parsed.title,
-            initialData.personal.fullName,
-            initialData.personal.email,
-          );
+        : buildNeutralProjectFiles(parsed.title, parsed.entryFile || MAIN_ENTRY_FILE);
+
+    const folders =
+      parsed.files.length > 0
+        ? parsed.folders
+        : [];
 
     const nowIso = new Date().toISOString();
     const { data, error } = await supabase
@@ -410,13 +396,13 @@ resumesRouter.post(
           id,
           user_id: userId,
           title: parsed.title,
-          document_kind: toDbDocumentKind(parsed.entryFile),
+          document_kind: resolvedKind,
           linked_resume_id: parsed.linkedResumeId ?? null,
           parent_resume_id: parsed.parentResumeId ?? null,
           tailored_for_role: parsed.tailoredForRole ?? null,
           template: parsed.template,
           entry_file: parsed.entryFile,
-          folders: parsed.folders,
+          folders,
           files,
           section_order: parsed.sectionOrder,
           section_labels: parsed.sectionLabels,
@@ -460,7 +446,7 @@ resumesRouter.patch(
     if (parsed.entryFile !== undefined) {
       patchPayload.entry_file = parsed.entryFile;
       const entryKind = resolveDocumentKindFromEntryFile(parsed.entryFile);
-      if (parsed.documentKind === undefined || entryKind === 'cover-letter' || entryKind === 'resume') {
+      if (parsed.documentKind === undefined && entryKind !== 'main' && entryKind !== 'document') {
         patchPayload.document_kind = toDbDocumentKind(parsed.entryFile);
       }
     }
@@ -500,8 +486,8 @@ resumesRouter.post(
     const source = await getUserResumeById(userId, String(req.params.id));
     const supabase = getSupabaseAdmin();
 
-    const sourceEntry = source.entryFile || RESUME_ENTRY_FILE;
-    const sourceKind = resolveDocumentKindFromEntryFile(sourceEntry);
+    const sourceEntry = source.entryFile || MAIN_ENTRY_FILE;
+    const sourceKind = toDbDocumentKind(source.documentKind || sourceEntry);
     const copyId = `${sourceKind === 'cover-letter' ? 'cover' : sourceKind}-${crypto.randomUUID().slice(0, 12)}`;
     const nowIso = new Date().toISOString();
 
@@ -511,13 +497,13 @@ resumesRouter.post(
         id: copyId,
         user_id: userId,
         title: `${source.title}_Copy`,
-        document_kind: toDbDocumentKind(sourceEntry),
+        document_kind: sourceKind,
         linked_resume_id: source.linkedResumeId ?? null,
         parent_resume_id: source.id,
         tailored_for_role: source.tailoredForRole ?? null,
         template: source.template,
         entry_file: sourceEntry,
-        folders: source.folders ?? ['sections'],
+        folders: source.folders ?? [],
         files: source.files ?? [],
         section_order: source.sectionOrder,
         section_labels: source.sectionLabels ?? {},
@@ -546,8 +532,8 @@ resumesRouter.post(
     const versionCount =
       existingAll.filter((d) => d.parentResumeId === source.id).length + 2;
 
-    const sourceEntry = source.entryFile || RESUME_ENTRY_FILE;
-    const sourceKind = resolveDocumentKindFromEntryFile(sourceEntry);
+    const sourceEntry = source.entryFile || MAIN_ENTRY_FILE;
+    const sourceKind = toDbDocumentKind(source.documentKind || sourceEntry);
     const versionId = `${sourceKind === 'cover-letter' ? 'cover' : sourceKind}-${crypto.randomUUID().slice(0, 12)}`;
     const nowIso = new Date().toISOString();
 
@@ -557,13 +543,13 @@ resumesRouter.post(
         id: versionId,
         user_id: userId,
         title: `${source.title}_v${versionCount}`,
-        document_kind: toDbDocumentKind(sourceEntry),
+        document_kind: sourceKind,
         linked_resume_id: source.linkedResumeId ?? null,
         parent_resume_id: source.id,
         tailored_for_role: source.tailoredForRole ?? null,
         template: source.template,
         entry_file: sourceEntry,
-        folders: source.folders ?? ['sections'],
+        folders: source.folders ?? [],
         files: source.files ?? [],
         section_order: source.sectionOrder,
         section_labels: source.sectionLabels ?? {},
@@ -610,7 +596,9 @@ resumesRouter.delete(
       .eq('resume_id', resumeId);
 
     const deletedDoc = existing.find((r) => r.id === resumeId);
-    const deletedKind = toDbDocumentKind(deletedDoc?.entryFile ?? RESUME_ENTRY_FILE);
+    const deletedKind = toDbDocumentKind(
+      deletedDoc?.documentKind || deletedDoc?.entryFile || MAIN_ENTRY_FILE,
+    );
     scheduleBackgroundIndex('resume-delete', () =>
       deleteUserSourceChunks(userId, deletedKind, resumeId),
     );

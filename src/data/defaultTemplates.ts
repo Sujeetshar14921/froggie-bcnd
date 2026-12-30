@@ -1,10 +1,24 @@
-import type { ProjectFile } from '../types/domain.js';
+import type { DocumentKind, ProjectFile } from '../types/domain.js';
+import { getAcademicSeedTemplates } from './templates/academicTemplates.js';
+import { getBookSeedTemplates } from './templates/bookTemplates.js';
+import { getCertificateSeedTemplates } from './templates/certificateTemplates.js';
+import { getPresentationSeedTemplates } from './templates/presentationTemplates.js';
+import { getResearchPaperSeedTemplates } from './templates/researchPaperTemplates.js';
+
+export {
+  getAcademicSeedTemplates,
+  getBookSeedTemplates,
+  getCertificateSeedTemplates,
+  getPresentationSeedTemplates,
+  getResearchPaperSeedTemplates,
+};
 
 export interface SeedTemplateRecord {
   id: string;
   name: string;
   description: string;
   category: string;
+  document_kind?: DocumentKind;
   thumbnail_url: string | null;
   tex_source: string;
   files: ProjectFile[];
@@ -367,7 +381,7 @@ function buildFilesAndSource(bp: TemplateBlueprint): {
   ].join('\n');
 
   const files: ProjectFile[] = [
-    { path: 'resume.tex', content: mainContent },
+    { path: 'main.tex', content: mainContent },
     { path: 'sections/summary.tex', content: summaryContent },
     { path: 'sections/experience.tex', content: experienceContent },
     { path: 'sections/projects.tex', content: projectsContent },
@@ -1271,7 +1285,7 @@ function buildCoverLetterFilesAndSource(bp: CoverLetterBlueprint): {
   ].join('\n');
 
   const files: ProjectFile[] = [
-    { path: 'cover-letter.tex', content: mainContent },
+    { path: 'main.tex', content: mainContent },
     { path: 'sections/opening.tex', content: openingContent },
     { path: 'sections/body.tex', content: bodyContent },
     { path: 'sections/closing.tex', content: closingContent },
@@ -1527,10 +1541,11 @@ export function getCoverLetterSeedTemplates(): SeedTemplateRecord[] {
       name: bp.name,
       description: bp.description,
       category: bp.category,
-      thumbnail_url: `/template-thumbs/${bp.id}.png`,
+      document_kind: 'cover-letter',
+      thumbnail_url: null,
       tex_source: built.texSource,
       files: built.files,
-      entry_file: 'cover-letter.tex',
+      entry_file: 'main.tex',
       folders: built.folders,
       accent_hex: bp.accentHex,
       secondary_hex: bp.secondaryHex,
@@ -1548,10 +1563,11 @@ export function getSeedTemplates(): SeedTemplateRecord[] {
       name: bp.name,
       description: bp.description,
       category: bp.category,
-      thumbnail_url: `/template-thumbs/${bp.id}.png`,
+      document_kind: 'resume' as const,
+      thumbnail_url: null,
       tex_source: built.texSource,
       files: built.files,
-      entry_file: 'resume.tex',
+      entry_file: 'main.tex',
       folders: built.folders,
       accent_hex: bp.accentHex,
       secondary_hex: bp.secondaryHex,
@@ -1561,4 +1577,15 @@ export function getSeedTemplates(): SeedTemplateRecord[] {
   });
 
   return [...resumeRecords, ...getCoverLetterSeedTemplates()];
+}
+
+export function getAllBuiltInTemplates(): SeedTemplateRecord[] {
+  return [
+    ...getSeedTemplates(),
+    ...getResearchPaperSeedTemplates(),
+    ...getBookSeedTemplates(),
+    ...getAcademicSeedTemplates(),
+    ...getPresentationSeedTemplates(),
+    ...getCertificateSeedTemplates(),
+  ];
 }

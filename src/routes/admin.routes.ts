@@ -6,8 +6,8 @@ import { env } from '../config/env.js';
 import { getSupabaseAdmin } from '../lib/supabase.js';
 import { requireAuth, requireRole } from '../middleware/auth.js';
 import { AppError, asyncHandler } from '../middleware/errorHandler.js';
-import { mapTemplateRow } from './templates.routes.js';
-import { RESUME_ENTRY_FILE } from '../types/domain.js';
+import { invalidateTemplatePreviewCache, mapTemplateRow } from './templates.routes.js';
+import { MAIN_ENTRY_FILE } from '../types/domain.js';
 
 export const adminRouter = Router();
 adminRouter.use(requireAuth, requireRole('admin'));
@@ -30,7 +30,7 @@ const upsertTemplateSchema = z.object({
   thumbnailUrl: z.string().trim().url().optional().or(z.literal('')),
   texSource: z.string().optional(),
   files: z.array(fileEntrySchema).optional(),
-  entryFile: z.string().trim().default(RESUME_ENTRY_FILE),
+  entryFile: z.string().trim().default(MAIN_ENTRY_FILE),
   folders: z.array(z.string()).default([]),
   accentHex: z.string().regex(/^#[0-9a-fA-F]{6}$/).default('#059669'),
   secondaryHex: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
@@ -141,6 +141,7 @@ adminRouter.post(
       throw new AppError(500, 'ADMIN_TEMPLATE_CREATE_FAILED', error?.message ?? 'Unable to create template.');
     }
 
+    invalidateTemplatePreviewCache(id);
     res.status(201).json(mapTemplateRow(data as never));
   }),
 );
@@ -189,6 +190,7 @@ adminRouter.patch(
       throw new AppError(404, 'TEMPLATE_NOT_FOUND', 'Template not found.');
     }
 
+    invalidateTemplatePreviewCache(templateId);
     res.json(mapTemplateRow(data as never));
   }),
 );
@@ -202,6 +204,7 @@ adminRouter.delete(
     if (error) {
       throw new AppError(500, 'ADMIN_TEMPLATE_DELETE_FAILED', error.message);
     }
+    invalidateTemplatePreviewCache(templateId);
     res.json({ deletedId: templateId });
   }),
 );
