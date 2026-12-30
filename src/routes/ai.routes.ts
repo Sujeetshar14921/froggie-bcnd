@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { aiService } from '../ai/index.js';
+import { copilotRouter } from './copilot.routes.js';
 import { requireAuth } from '../middleware/auth.js';
 import { asyncHandler } from '../middleware/errorHandler.js';
 import type { ResumeDocument } from '../types/domain.js';
@@ -73,6 +74,8 @@ const generateQuestionsSchema = z.object({
   difficulty: z.enum(['junior', 'mid', 'senior']).default('mid'),
   language: z.string().trim().optional(),
   languageLabel: z.string().trim().optional(),
+  voiceCountry: z.string().trim().max(16).optional(),
+  voiceGender: z.enum(['female', 'male']).optional(),
   provider: z.string().trim().min(1).optional(),
   model: z.string().optional(),
 });
@@ -94,6 +97,8 @@ const evaluateTurnSchema = z.object({
   wantsTeachOrSkip: z.boolean().default(false),
   language: z.string().trim().optional(),
   languageLabel: z.string().trim().optional(),
+  voiceCountry: z.string().trim().max(16).optional(),
+  voiceGender: z.enum(['female', 'male']).optional(),
   conversationHistory: z
     .array(z.object({ speaker: z.string(), text: z.string() }))
     .max(12)
@@ -174,3 +179,5 @@ aiRouter.post(
     res.json(result);
   }),
 );
+
+aiRouter.use('/', copilotRouter);

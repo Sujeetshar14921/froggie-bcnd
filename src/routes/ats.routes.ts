@@ -4,6 +4,7 @@ import multer from 'multer';
 import pdfParse from 'pdf-parse';
 import { z } from 'zod';
 import { env } from '../config/env.js';
+import { indexUserAtsReport, scheduleBackgroundIndex } from '../ai/index.js';
 import { getSupabaseAdmin } from '../lib/supabase.js';
 import { requireAuth } from '../middleware/auth.js';
 import { AppError, asyncHandler } from '../middleware/errorHandler.js';
@@ -200,6 +201,10 @@ atsRouter.post(
         report_payload: report,
       },
       { onConflict: 'user_id,resume_hash,jd_hash' },
+    );
+
+    scheduleBackgroundIndex('ats-report', () =>
+      indexUserAtsReport(userId, `${resumeHash}:${jdHash}`, report, parsed.doc.title),
     );
 
     res.json(report);

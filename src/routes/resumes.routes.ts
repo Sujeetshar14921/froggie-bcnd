@@ -3,6 +3,11 @@ import { Router } from 'express';
 import multer from 'multer';
 import { z } from 'zod';
 import { env } from '../config/env.js';
+import {
+  deleteUserSourceChunks,
+  indexUserResume,
+  scheduleBackgroundIndex,
+} from '../ai/index.js';
 import { getSupabaseAdmin } from '../lib/supabase.js';
 import { uploadEndpointLimiter } from '../middleware/rateLimiter.js';
 import { requireAuth } from '../middleware/auth.js';
@@ -349,7 +354,9 @@ resumesRouter.post(
     }
 
     await incrementDailyPractice(userId, 'resume');
-    res.status(201).json(mapRowToResumeDocument(data as ResumeRow));
+    const importedDoc = mapRowToResumeDocument(data as ResumeRow);
+    scheduleBackgroundIndex('resume-zip', () => indexUserResume(userId, importedDoc));
+    res.status(201).json(importedDoc);
   }),
 );
 
@@ -426,7 +433,9 @@ resumesRouter.post(
     }
 
     await incrementDailyPractice(userId, 'resume');
-    res.status(201).json(mapRowToResumeDocument(data as ResumeRow));
+    const createdDoc = mapRowToResumeDocument(data as ResumeRow);
+    scheduleBackgroundIndex('resume-create', () => indexUserResume(userId, createdDoc));
+    res.status(201).json(createdDoc);
   }),
 );
 
@@ -478,7 +487,9 @@ resumesRouter.patch(
     }
 
     await incrementDailyPractice(userId, 'resume');
-    res.json(mapRowToResumeDocument(data as ResumeRow));
+    const updatedDoc = mapRowToResumeDocument(data as ResumeRow);
+    scheduleBackgroundIndex('resume-update', () => indexUserResume(userId, updatedDoc));
+    res.json(updatedDoc);
   }),
 );
 
@@ -598,6 +609,11 @@ resumesRouter.delete(
       .eq('user_id', userId)
       .eq('resume_id', resumeId);
 
+    const deletedDoc = existing.find((r) => r.id === resumeId);
+    const deletedKind = toDbDocumentKind(deletedDoc?.entryFile ?? RESUME_ENTRY_FILE);
+    scheduleBackgroundIndex('resume-delete', () =>
+      deleteUserSourceChunks(userId, deletedKind, resumeId),
+    );
     res.json(existing.filter((r) => r.id !== resumeId).map((r) => r.id));
   }),
 );

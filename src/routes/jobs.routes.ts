@@ -1,6 +1,11 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
 import { z } from 'zod';
+import {
+  deleteUserSourceChunks,
+  indexUserJob,
+  scheduleBackgroundIndex,
+} from '../ai/index.js';
 import { requireAuth } from '../middleware/auth.js';
 import { AppError, asyncHandler } from '../middleware/errorHandler.js';
 import {
@@ -185,6 +190,7 @@ jobsRouter.post(
     };
 
     const saved = await upsertUserJob(userId, newJob);
+    scheduleBackgroundIndex('job-create', () => indexUserJob(userId, saved));
     await incrementDailyPractice(userId, 'resume').catch(() => {});
     const allJobs = await listUserJobs(userId);
     res.status(201).json({
@@ -234,6 +240,7 @@ jobsRouter.patch(
     };
 
     const saved = await upsertUserJob(userId, updated);
+    scheduleBackgroundIndex('job-update', () => indexUserJob(userId, saved));
     const allJobs = await listUserJobs(userId);
     res.json({
       job: saved,
@@ -270,6 +277,7 @@ jobsRouter.post(
       rounds: [...existing.rounds, newRound],
       updatedAt: nowIso,
     });
+    scheduleBackgroundIndex('job-round-create', () => indexUserJob(userId, saved));
     await incrementDailyPractice(userId, 'resume').catch(() => {});
     const allJobs = await listUserJobs(userId);
     res.status(201).json({
@@ -322,6 +330,7 @@ jobsRouter.patch(
       rounds: nextRounds,
       updatedAt: nowIso,
     });
+    scheduleBackgroundIndex('job-round-update', () => indexUserJob(userId, saved));
     const allJobs = await listUserJobs(userId);
     res.json({
       job: saved,
@@ -336,6 +345,7 @@ jobsRouter.delete(
     const userId = req.auth!.user.id;
     const jobId = String(req.params.id);
     await deleteUserJob(userId, jobId);
+    scheduleBackgroundIndex('job-delete', () => deleteUserSourceChunks(userId, 'job', jobId));
     const allJobs = await listUserJobs(userId);
     res.json({
       deletedId: jobId,

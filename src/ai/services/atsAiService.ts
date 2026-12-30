@@ -31,7 +31,7 @@ function mergeRewrittenBullets<T extends { bullets: string }>(
   });
 }
 
-function rebuildResumeLatexFiles(doc: ResumeDocument): ResumeDocument {
+export function rebuildResumeLatexFiles(doc: ResumeDocument): ResumeDocument {
   const rebuilt = buildProjectFiles(doc);
   return {
     ...doc,

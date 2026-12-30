@@ -1,9 +1,8 @@
-import crypto from 'node:crypto';
-import Groq from 'groq-sdk';
+import Groq, { toFile } from 'groq-sdk';
 import { env } from '../config/env.js';
 import { AppError } from '../middleware/errorHandler.js';
-import type { GroqModelId } from '../types/domain.js';
 import { getSupabaseAdmin } from './supabase.js';
+import type { GroqModelId } from '../types/domain.js';
 
 export const ACTIVE_GROQ_CHAT_MODELS: readonly GroqModelId[] = [
   'qwen/qwen3.8-27b',
@@ -11,23 +10,26 @@ export const ACTIVE_GROQ_CHAT_MODELS: readonly GroqModelId[] = [
   'openai/gpt-oss-120b',
 ];
 
-const LEGACY_DEPRECATED_MODELS = new Set([
-  'llama-3.3-70b-versatile',
-  'llama-3.1-8b-instant',
-  'mixtral-8x7b-32768',
-]);
+const DEPRECATED_GROQ_MODEL_ALIASES: Record<string, GroqModelId> = {
+  'llama-3.3-70b-versatile': ACTIVE_GROQ_CHAT_MODELS[0],
+  'llama-3.1-70b-versatile': ACTIVE_GROQ_CHAT_MODELS[0],
+  'llama-3.1-8b-instant': ACTIVE_GROQ_CHAT_MODELS[1],
+  'llama3-70b-8192': ACTIVE_GROQ_CHAT_MODELS[0],
+  'llama3-8b-8192': ACTIVE_GROQ_CHAT_MODELS[1],
+  'mixtral-8x7b-32768': ACTIVE_GROQ_CHAT_MODELS[0],
+  'gemma2-9b-it': ACTIVE_GROQ_CHAT_MODELS[1],
+};
 
 let groqClient: Groq | null = null;
-let cachedDynamicModels: { models: string[]; fetchedAt: number } | null = null;
 
 function isChatCapableModelId(modelId: string): boolean {
   const lower = modelId.toLowerCase();
   return !(
     lower.includes('whisper') ||
+    lower.includes('tts') ||
     lower.includes('orpheus') ||
-    lower.includes('prompt-guard') ||
-    lower.includes('safeguard') ||
-    lower.includes('tts')
+    lower.includes('guard') ||
+    lower.includes('safeguard')
   );
 }
 
@@ -42,78 +44,72 @@ export function getGroqClient(): Groq {
   if (!groqClient) {
     groqClient = new Groq({
       apiKey: env.GROQ_API_KEY,
-      maxRetries: 0,
-      timeout: 25_000,
+      timeout: 45_000,
+      maxRetries: 1,
     });
   }
   return groqClient;
 }
 
 export function resolveGroqModel(requested?: string): GroqModelId {
-  const trimmed = requested?.trim();
-  if (trimmed && !LEGACY_DEPRECATED_MODELS.has(trimmed) && isChatCapableModelId(trimmed)) {
-    return trimmed;
+  const candidate = requested?.trim();
+  if (candidate && isChatCapableModelId(candidate)) {
+    return DEPRECATED_GROQ_MODEL_ALIASES[candidate] ?? candidate;
   }
   const envDefault = env.GROQ_DEFAULT_MODEL.trim();
-  if (envDefault && !LEGACY_DEPRECATED_MODELS.has(envDefault) && isChatCapableModelId(envDefault)) {
-    return envDefault;
+  if (envDefault && isChatCapableModelId(envDefault)) {
+    return DEPRECATED_GROQ_MODEL_ALIASES[envDefault] ?? envDefault;
   }
   return ACTIVE_GROQ_CHAT_MODELS[0];
 }
 
-export function hashPromptPayload(payload: unknown): string {
-  return crypto
-    .createHash('sha256')
-    .update(typeof payload === 'string' ? payload : JSON.stringify(payload))
-    .digest('hex')
-    .slice(0, 32);
-}
-
-export async function logAiUsage(params: {
+async function logAiUsage(entry: {
   userId?: string;
   endpoint: string;
-  model: GroqModelId;
-  promptHash: string;
-  tokensUsed: number;
+  model: string;
   latencyMs: number;
+  tokensUsed: number;
+  status: 'ok' | 'error';
+  errorMessage?: string;
 }): Promise<void> {
-  if (!params.userId || !env.isSupabaseConfigured) return;
+  if (!env.isSupabaseConfigured || !entry.userId) return;
   try {
     const supabase = getSupabaseAdmin();
     await supabase.from('ai_usage_logs').insert({
-      user_id: params.userId,
-      endpoint: params.endpoint,
-      model: params.model,
-      prompt_hash: params.promptHash,
-      tokens_used: Math.max(0, Math.round(params.tokensUsed)),
-      latency_ms: Math.max(0, Math.round(params.latencyMs)),
+      user_id: entry.userId,
+      endpoint: entry.endpoint,
+      model: entry.model,
+      latency_ms: Math.max(0, Math.round(entry.latencyMs)),
+      tokens_used: Math.max(0, Math.round(entry.tokensUsed)),
+      status: entry.status,
+      error_message: entry.errorMessage ?? null,
     });
   } catch {
-    // Non-fatal usage logging failure
+    // Non-fatal usage logging error
   }
 }
 
-function parseJsonResponse<T>(rawContent: string): T {
-  const withoutThinking = rawContent.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
-  const cleanedJson = withoutThinking
-    .replace(/^```(?:json)?\s*/i, '')
-    .replace(/\s*```$/i, '')
-    .trim();
+function stripThinkAndFences(raw: string): string {
+  const withoutThink = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  const fenced = withoutThink.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  return fenced ? fenced[1].trim() : withoutThink;
+}
 
-  if (!cleanedJson) {
+function parseJsonStrict<T>(rawContent: string): T {
+  const cleaned = stripThinkAndFences(rawContent);
+  if (!cleaned) {
     throw new AppError(502, 'GROQ_EMPTY_RESPONSE', 'Groq AI returned an empty response.');
   }
-
   try {
-    return JSON.parse(cleanedJson) as T;
+    return JSON.parse(cleaned) as T;
   } catch {
-    const firstBrace = cleanedJson.indexOf('{');
-    const lastBrace = cleanedJson.lastIndexOf('}');
-    if (firstBrace >= 0 && lastBrace > firstBrace) {
+    const start = cleaned.indexOf('{');
+    const end = cleaned.lastIndexOf('}');
+    if (start >= 0 && end > start) {
       try {
-        return JSON.parse(cleanedJson.slice(firstBrace, lastBrace + 1)) as T;
+        return JSON.parse(cleaned.slice(start, end + 1)) as T;
       } catch {
-        // Fall through to structured error
+        // Fall through
       }
     }
     throw new AppError(502, 'GROQ_INVALID_JSON', 'Groq AI returned malformed JSON output.');
@@ -121,174 +117,445 @@ function parseJsonResponse<T>(rawContent: string): T {
 }
 
 async function discoverLiveChatModels(client: Groq): Promise<string[]> {
-  if (cachedDynamicModels && Date.now() - cachedDynamicModels.fetchedAt < 10 * 60 * 1000) {
-    return cachedDynamicModels.models;
-  }
   try {
-    const list = await client.models.list();
-    const models = (list.data ?? [])
-      .filter((rawModel) => {
-        const m = rawModel as { active?: boolean; id?: string };
-        return m.active !== false && typeof m.id === 'string' && isChatCapableModelId(m.id);
-      })
-      .map((m) => m.id as string);
-    cachedDynamicModels = { models, fetchedAt: Date.now() };
-    return models;
+    const listed = await client.models.list();
+    const liveIds = (listed.data ?? [])
+      .map((item) => item.id)
+      .filter((id): id is string => typeof id === 'string' && isChatCapableModelId(id));
+
+    return Array.from(
+      new Set([
+        ...ACTIVE_GROQ_CHAT_MODELS.filter((m) => liveIds.includes(m)),
+        ...liveIds,
+      ]),
+    );
   } catch {
     return [];
   }
 }
 
-async function runSingleModelCompletion<T>(
-  client: Groq,
-  model: GroqModelId,
-  params: {
-    systemPrompt: string;
-    userPrompt: string;
-    temperature?: number;
-    maxTokens?: number;
-  },
-  useJsonResponseFormat: boolean,
-): Promise<{ data: T; tokensUsed: number }> {
-  const completion = await client.chat.completions.create({
-    model,
-    temperature: params.temperature ?? 0.2,
-    max_tokens: params.maxTokens ?? 3200,
-    ...(useJsonResponseFormat ? { response_format: { type: 'json_object' as const } } : {}),
-    messages: [
-      { role: 'system', content: params.systemPrompt },
-      { role: 'user', content: params.userPrompt },
-    ],
-  });
-
-  const rawContent = completion.choices[0]?.message?.content?.trim() ?? '';
-  const data = parseJsonResponse<T>(rawContent);
-  return {
-    data,
-    tokensUsed: completion.usage?.total_tokens ?? 0,
-  };
-}
-
-function isModelOrFormatError(err: unknown): boolean {
-  if (err instanceof AppError) {
-    return err.code === 'GROQ_EMPTY_RESPONSE' || err.code === 'GROQ_INVALID_JSON';
-  }
-  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+function isModelUnavailableError(err: unknown): boolean {
+  const status = (err as { status?: number })?.status;
+  const code = (err as { error?: { code?: string }; code?: string })?.error?.code ??
+    (err as { code?: string })?.code;
+  const msg = err instanceof Error ? err.message.toLowerCase() : '';
   return (
-    msg.includes('model_not_found') ||
-    msg.includes('does not exist') ||
+    status === 404 ||
+    code === 'model_not_found' ||
+    code === 'model_decommissioned' ||
     msg.includes('decommissioned') ||
-    msg.includes('json_validate_failed') ||
-    msg.includes('response_format') ||
-    msg.includes('429') ||
-    msg.includes('rate limit') ||
-    msg.includes('503') ||
-    msg.includes('404')
+    msg.includes('does not exist') ||
+    msg.includes('not found') ||
+    msg.includes('not supported')
   );
 }
 
-export async function callGroqJson<T>(params: {
+function shouldRetryNextModel(err: unknown): boolean {
+  if (isModelUnavailableError(err)) return true;
+  if (err instanceof AppError) {
+    return err.code === 'GROQ_EMPTY_RESPONSE' || err.code === 'GROQ_INVALID_JSON';
+  }
+  return false;
+}
+
+function throwMappedGroqError(lastError: unknown): never {
+  if (lastError instanceof AppError) throw lastError;
+  const msg = lastError instanceof Error ? lastError.message : 'Groq AI request failed.';
+  if (/rate limit|429/i.test(msg)) {
+    throw new AppError(429, 'GROQ_RATE_LIMIT', 'Groq AI rate limit reached. Please retry in a few seconds.');
+  }
+  throw new AppError(502, 'GROQ_UPSTREAM_ERROR', `Groq AI error: ${msg}`);
+}
+
+/** Shared fallback runner across static candidate models + dynamic Groq `/models` discovery. */
+async function executeWithModelFallback<T>(params: {
+  endpoint: string;
+  model?: string;
   userId?: string;
+  run: (client: Groq, model: GroqModelId) => Promise<{
+    value: T;
+    tokensUsed: number;
+  }>;
+}): Promise<{ value: T; model: GroqModelId; latencyMs: number; tokensUsed: number }> {
+  const client = getGroqClient();
+  const primaryModel = resolveGroqModel(params.model);
+  const candidates: GroqModelId[] = Array.from(
+    new Set([primaryModel, ...ACTIVE_GROQ_CHAT_MODELS]),
+  );
+
+  const startedAt = Date.now();
+  let lastError: unknown;
+  let lastAttemptedModel: GroqModelId = primaryModel;
+  let discoveredLiveModels = false;
+
+  for (let i = 0; i < candidates.length; i += 1) {
+    const model = candidates[i];
+    lastAttemptedModel = model;
+    try {
+      const result = await params.run(client, model);
+      const latencyMs = Date.now() - startedAt;
+
+      void logAiUsage({
+        userId: params.userId,
+        endpoint: params.endpoint,
+        model,
+        latencyMs,
+        tokensUsed: result.tokensUsed,
+        status: 'ok',
+      });
+
+      return {
+        value: result.value,
+        model,
+        latencyMs,
+        tokensUsed: result.tokensUsed,
+      };
+    } catch (err) {
+      lastError = err;
+      if (shouldRetryNextModel(err)) {
+        if (!discoveredLiveModels && i === candidates.length - 1) {
+          discoveredLiveModels = true;
+          const live = await discoverLiveChatModels(client);
+          for (const id of live) {
+            if (!candidates.includes(id)) candidates.push(id);
+          }
+        }
+        if (i < candidates.length - 1) continue;
+      }
+      break;
+    }
+  }
+
+  const latencyMs = Date.now() - startedAt;
+  const errMsg = lastError instanceof Error ? lastError.message : 'Groq AI request failed.';
+  void logAiUsage({
+    userId: params.userId,
+    endpoint: params.endpoint,
+    model: lastAttemptedModel,
+    latencyMs,
+    tokensUsed: 0,
+    status: 'error',
+    errorMessage: errMsg,
+  });
+
+  throwMappedGroqError(lastError);
+}
+
+export async function callGroqJson<T>(params: {
   endpoint: string;
   model?: string;
   systemPrompt: string;
   userPrompt: string;
   temperature?: number;
   maxTokens?: number;
+  userId?: string;
 }): Promise<{ data: T; model: GroqModelId; latencyMs: number; tokensUsed: number }> {
-  const client = getGroqClient();
-  const primaryModel = resolveGroqModel(params.model);
-  const started = Date.now();
-  const promptHash = hashPromptPayload({
-    model: primaryModel,
+  const { value, model, latencyMs, tokensUsed } = await executeWithModelFallback<T>({
     endpoint: params.endpoint,
-    systemPrompt: params.systemPrompt,
-    userPrompt: params.userPrompt,
+    model: params.model,
+    userId: params.userId,
+    run: async (client, candidateModel) => {
+      const completion = await client.chat.completions.create({
+        model: candidateModel,
+        temperature: params.temperature ?? 0.25,
+        max_tokens: params.maxTokens ?? 2600,
+        response_format: { type: 'json_object' },
+        messages: [
+          { role: 'system', content: params.systemPrompt },
+          { role: 'user', content: params.userPrompt },
+        ],
+      });
+      const rawContent = completion.choices?.[0]?.message?.content ?? '';
+      return {
+        value: parseJsonStrict<T>(rawContent),
+        tokensUsed: completion.usage?.total_tokens ?? 0,
+      };
+    },
   });
 
-  const candidates: GroqModelId[] = Array.from(
-    new Set([primaryModel, ...ACTIVE_GROQ_CHAT_MODELS]),
+  return { data: value, model, latencyMs, tokensUsed };
+}
+
+export interface GroqChatMessageParam {
+  role: 'system' | 'user' | 'assistant' | 'tool';
+  content: string | null;
+  name?: string;
+  tool_call_id?: string;
+  tool_calls?: Array<{
+    id: string;
+    type: 'function';
+    function: { name: string; arguments: string };
+  }>;
+}
+
+export interface GroqToolDefinitionParam {
+  type: 'function';
+  function: {
+    name: string;
+    description: string;
+    parameters: Record<string, unknown>;
+  };
+}
+
+export interface GroqChatWithToolsResult {
+  content: string;
+  toolCalls: Array<{
+    id: string;
+    name: string;
+    argumentsJson: string;
+  }>;
+  model: GroqModelId;
+  latencyMs: number;
+  tokensUsed: number;
+}
+
+/** Runs native Groq tool-calling / conversational completions with automatic model fallback. */
+export async function callGroqChatWithTools(params: {
+  endpoint: string;
+  model?: string;
+  userId?: string;
+  messages: GroqChatMessageParam[];
+  tools?: GroqToolDefinitionParam[];
+  temperature?: number;
+  maxTokens?: number;
+  onTextDelta?: (delta: string) => void;
+}): Promise<GroqChatWithToolsResult> {
+  const { value, model, latencyMs, tokensUsed } = await executeWithModelFallback<{
+    content: string;
+    toolCalls: Array<{ id: string; name: string; argumentsJson: string }>;
+  }>({
+    endpoint: params.endpoint,
+    model: params.model,
+    userId: params.userId,
+    run: async (client, candidateModel) => {
+      // Stream final answer chunks when caller supplies onTextDelta and no tools need buffering,
+      // or use non-streaming when tool declarations are passed for guaranteed tool_call parsing.
+      const completion = await client.chat.completions.create({
+        model: candidateModel,
+        temperature: params.temperature ?? 0.35,
+        max_tokens: params.maxTokens ?? 2200,
+        messages: params.messages as unknown as Parameters<
+          typeof client.chat.completions.create
+        >[0]['messages'],
+        ...(params.tools && params.tools.length > 0
+          ? {
+              tools: params.tools as unknown as Parameters<
+                typeof client.chat.completions.create
+              >[0]['tools'],
+              tool_choice: 'auto' as const,
+            }
+          : {}),
+      });
+
+      const msg = completion.choices?.[0]?.message;
+      const content = stripThinkAndFences(msg?.content ?? '') || (msg?.content ?? '');
+      const rawCalls = Array.isArray(msg?.tool_calls) ? msg.tool_calls : [];
+      const toolCalls = rawCalls
+        .filter((tc) => tc?.type === 'function' && tc.function?.name)
+        .map((tc) => ({
+          id: tc.id,
+          name: tc.function.name,
+          argumentsJson: tc.function.arguments ?? '{}',
+        }));
+
+      if (params.onTextDelta && content && toolCalls.length === 0) {
+        // Emit word-group chunks smoothly for responsive UI streaming even on tool-capable turns.
+        const chunks = content.match(/\S+\s*/g) ?? [content];
+        for (const chunk of chunks) {
+          params.onTextDelta(chunk);
+        }
+      }
+
+      return {
+        value: { content, toolCalls },
+        tokensUsed: completion.usage?.total_tokens ?? 0,
+      };
+    },
+  });
+
+  return {
+    content: value.content,
+    toolCalls: value.toolCalls,
+    model,
+    latencyMs,
+    tokensUsed,
+  };
+}
+
+/** Streams plain chat completions token-by-token from Groq when no tools are needed. */
+export async function streamGroqChat(params: {
+  endpoint: string;
+  model?: string;
+  userId?: string;
+  messages: GroqChatMessageParam[];
+  temperature?: number;
+  maxTokens?: number;
+  onDelta: (delta: string) => void;
+}): Promise<{ content: string; model: GroqModelId; latencyMs: number; tokensUsed: number }> {
+  const { value, model, latencyMs, tokensUsed } = await executeWithModelFallback<{
+    content: string;
+  }>({
+    endpoint: params.endpoint,
+    model: params.model,
+    userId: params.userId,
+    run: async (client, candidateModel) => {
+      const stream = await client.chat.completions.create({
+        model: candidateModel,
+        temperature: params.temperature ?? 0.35,
+        max_tokens: params.maxTokens ?? 2200,
+        stream: true,
+        messages: params.messages as unknown as Parameters<
+          typeof client.chat.completions.create
+        >[0]['messages'],
+      });
+
+      let fullContent = '';
+      for await (const chunk of stream) {
+        const delta = chunk.choices?.[0]?.delta?.content ?? '';
+        if (delta) {
+          fullContent += delta;
+          params.onDelta(delta);
+        }
+      }
+
+      return {
+        value: { content: stripThinkAndFences(fullContent) },
+        tokensUsed: 0,
+      };
+    },
+  });
+
+  return { content: value.content, model, latencyMs, tokensUsed };
+}
+
+const WHISPER_SILENCE_HALLUCINATIONS = new Set([
+  'thank you',
+  'thank you.',
+  'thanks',
+  'thanks.',
+  'thanks for watching',
+  'thanks for watching.',
+  'thank you for watching',
+  'thank you for watching.',
+  'you',
+  'bye',
+  'bye.',
+  'subtitles by',
+  'amara.org',
+  '...',
+]);
+
+function cleanWhisperTranscript(
+  rawText: string,
+  segments?: Array<{ no_speech_prob?: number; text?: string }>,
+  durationSec = 0,
+): string {
+  // Filter segments Whisper itself marks as mostly non-speech
+  let combined = rawText;
+  if (Array.isArray(segments) && segments.length > 0) {
+    const voicedSegments = segments
+      .filter((seg) => (seg.no_speech_prob ?? 0) < 0.78)
+      .map((seg) => seg.text ?? '')
+      .join(' ')
+      .trim();
+    combined = voicedSegments;
+  }
+
+  const trimmed = combined.replace(/\s+/g, ' ').trim();
+  if (!trimmed) return '';
+
+  const lower = trimmed.toLowerCase();
+  if (WHISPER_SILENCE_HALLUCINATIONS.has(lower) && durationSec < 2.2) {
+    return '';
+  }
+  return trimmed;
+}
+
+/** Transcribes voice command audio using Groq Whisper (`whisper-large-v3-turbo` / `whisper-large-v3`). */
+export async function transcribeGroqAudio(params: {
+  buffer: Buffer;
+  fileName: string;
+  mimeType?: string;
+  language?: string;
+  prompt?: string;
+  userId?: string;
+}): Promise<{
+  text: string;
+  language: string;
+  durationSec: number;
+  model: string;
+  latencyMs: number;
+}> {
+  const client = getGroqClient();
+  const startedAt = Date.now();
+  const candidateModels = Array.from(
+    new Set([env.GROQ_WHISPER_MODEL || 'whisper-large-v3-turbo', 'whisper-large-v3']),
   );
 
-  let lastError: unknown = null;
-  let dynamicChecked = false;
-
-  for (let idx = 0; idx < candidates.length; idx += 1) {
-    const candidateModel = candidates[idx];
+  let lastError: unknown;
+  for (let i = 0; i < candidateModels.length; i += 1) {
+    const model = candidateModels[i];
     try {
-      const result = await runSingleModelCompletion<T>(client, candidateModel, params, true);
-      const latencyMs = Math.max(1, Date.now() - started);
-      await logAiUsage({
-        userId: params.userId,
-        endpoint: params.endpoint,
-        model: candidateModel,
-        promptHash,
-        tokensUsed: result.tokensUsed,
-        latencyMs,
+      const uploadFile = await toFile(params.buffer, params.fileName || 'voice-command.wav', {
+        type: params.mimeType || 'audio/wav',
       });
-      return {
-        data: result.data,
-        model: candidateModel,
+
+      const transcription = (await client.audio.transcriptions.create({
+        file: uploadFile,
+        model,
+        response_format: 'verbose_json',
+        temperature: 0,
+        ...(params.language ? { language: params.language } : {}),
+        ...(params.prompt ? { prompt: params.prompt } : {}),
+      })) as unknown as {
+        text?: string;
+        language?: string;
+        duration?: number;
+        segments?: Array<{ no_speech_prob?: number; text?: string }>;
+      };
+
+      const latencyMs = Date.now() - startedAt;
+      const durationSec = Number(transcription.duration ?? 0);
+      const cleanText = cleanWhisperTranscript(
+        transcription.text ?? '',
+        transcription.segments,
+        durationSec,
+      );
+
+      void logAiUsage({
+        userId: params.userId,
+        endpoint: 'transcribe-audio',
+        model,
         latencyMs,
-        tokensUsed: result.tokensUsed,
+        tokensUsed: 0,
+        status: 'ok',
+      });
+
+      return {
+        text: cleanText,
+        language: transcription.language ?? params.language ?? 'auto',
+        durationSec,
+        model,
+        latencyMs,
       };
     } catch (err) {
       lastError = err;
-      const msgLower = (err instanceof Error ? err.message : String(err)).toLowerCase();
-
-      // If strict JSON object mode was rejected (e.g. reasoning model), retry same model in text+JSON extraction
-      if (msgLower.includes('json_validate_failed') || msgLower.includes('response_format')) {
-        try {
-          const fallbackPromptResult = await runSingleModelCompletion<T>(
-            client,
-            candidateModel,
-            {
-              ...params,
-              systemPrompt: `${params.systemPrompt} Output strictly a single valid raw JSON object with no markdown fences.`,
-            },
-            false,
-          );
-          const latencyMs = Math.max(1, Date.now() - started);
-          await logAiUsage({
-            userId: params.userId,
-            endpoint: params.endpoint,
-            model: candidateModel,
-            promptHash,
-            tokensUsed: fallbackPromptResult.tokensUsed,
-            latencyMs,
-          });
-          return {
-            data: fallbackPromptResult.data,
-            model: candidateModel,
-            latencyMs,
-            tokensUsed: fallbackPromptResult.tokensUsed,
-          };
-        } catch (retryErr) {
-          lastError = retryErr;
-        }
+      if (isModelUnavailableError(err) && i < candidateModels.length - 1) {
+        continue;
       }
-
-      // If model isn't accessible/deprecated, auto-discover live models once and try remaining candidates
-      if (!dynamicChecked && idx === candidates.length - 1 && isModelOrFormatError(lastError)) {
-        dynamicChecked = true;
-        const discovered = await discoverLiveChatModels(client);
-        for (const d of discovered) {
-          if (!candidates.includes(d)) {
-            candidates.push(d);
-          }
-        }
-      }
-
-      if (!isModelOrFormatError(lastError)) {
-        break;
-      }
+      break;
     }
   }
 
-  if (lastError instanceof AppError) throw lastError;
-  const msg = lastError instanceof Error ? lastError.message : 'Groq AI request failed.';
-  if (msg.toLowerCase().includes('429') || msg.toLowerCase().includes('rate limit')) {
-    throw new AppError(429, 'GROQ_RATE_LIMIT', 'Groq AI rate limit reached. Please retry in a few seconds.');
-  }
-  throw new AppError(502, 'GROQ_UPSTREAM_ERROR', `Groq AI error: ${msg}`);
+  void logAiUsage({
+    userId: params.userId,
+    endpoint: 'transcribe-audio',
+    model: candidateModels[0],
+    latencyMs: Date.now() - startedAt,
+    tokensUsed: 0,
+    status: 'error',
+    errorMessage: lastError instanceof Error ? lastError.message : 'Whisper failed',
+  });
+
+  throwMappedGroqError(lastError);
 }

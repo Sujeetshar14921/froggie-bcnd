@@ -24,6 +24,11 @@ const envSchema = z.object({
     .trim()
     .min(1)
     .default('qwen/qwen3.8-27b'),
+  GROQ_WHISPER_MODEL: z.string().trim().min(1).default('whisper-large-v3-turbo'),
+  GEMINI_API_KEY: z.string().trim().optional().default(''),
+  OPENAI_API_KEY: z.string().trim().optional().default(''),
+  EMBEDDING_PROVIDER: z.enum(['auto', 'gemini', 'openai', 'none']).default('auto'),
+  EMBEDDING_MODEL: z.string().trim().optional().default(''),
   TURNSTILE_SITE_KEY: z.string().trim().optional().default(''),
   TURNSTILE_SECRET_KEY: z.string().trim().optional().default(''),
   AUTH_MAX_FAILED_ATTEMPTS: z.coerce.number().int().min(3).max(20).default(7),
@@ -76,6 +81,17 @@ export const env = {
   ),
   isGroqConfigured: Boolean(
     raw.GROQ_API_KEY && !raw.GROQ_API_KEY.includes('your_groq_api_key'),
+  ),
+  isGeminiEmbeddingConfigured: Boolean(
+    raw.GEMINI_API_KEY && !raw.GEMINI_API_KEY.includes('your_gemini'),
+  ),
+  isOpenAiEmbeddingConfigured: Boolean(
+    raw.OPENAI_API_KEY && !raw.OPENAI_API_KEY.includes('your_openai'),
+  ),
+  isEmbeddingApiConfigured: Boolean(
+    raw.EMBEDDING_PROVIDER !== 'none' &&
+      ((raw.GEMINI_API_KEY && !raw.GEMINI_API_KEY.includes('your_gemini')) ||
+        (raw.OPENAI_API_KEY && !raw.OPENAI_API_KEY.includes('your_openai'))),
   ),
   isTurnstileEnabled: Boolean(raw.TURNSTILE_SECRET_KEY),
   smtp: {

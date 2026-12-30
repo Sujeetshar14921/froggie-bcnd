@@ -170,6 +170,12 @@ export async function loadOrCreateUserProfile(authUserInput: {
         ...(typeof rawPrefs.aiLanguage === 'string' && rawPrefs.aiLanguage.trim()
           ? { aiLanguage: rawPrefs.aiLanguage.trim() }
           : {}),
+        ...(typeof rawPrefs.aiVoiceCountry === 'string' && rawPrefs.aiVoiceCountry.trim()
+          ? { aiVoiceCountry: rawPrefs.aiVoiceCountry.trim().toUpperCase() }
+          : {}),
+        ...(rawPrefs.aiVoiceGender === 'male' || rawPrefs.aiVoiceGender === 'female'
+          ? { aiVoiceGender: rawPrefs.aiVoiceGender }
+          : {}),
       },
     };
   }
@@ -231,6 +237,12 @@ export async function loadOrCreateUserProfile(authUserInput: {
           : true,
       ...(typeof insertedPrefs.aiLanguage === 'string' && insertedPrefs.aiLanguage.trim()
         ? { aiLanguage: insertedPrefs.aiLanguage.trim() }
+        : {}),
+      ...(typeof insertedPrefs.aiVoiceCountry === 'string' && insertedPrefs.aiVoiceCountry.trim()
+        ? { aiVoiceCountry: insertedPrefs.aiVoiceCountry.trim().toUpperCase() }
+        : {}),
+      ...(insertedPrefs.aiVoiceGender === 'male' || insertedPrefs.aiVoiceGender === 'female'
+        ? { aiVoiceGender: insertedPrefs.aiVoiceGender }
         : {}),
     },
   };

@@ -29,6 +29,8 @@ export interface AuthUser {
     theme?: 'light' | 'dark';
     emailNotifications?: boolean;
     aiLanguage?: string;
+    aiVoiceCountry?: string;
+    aiVoiceGender?: 'female' | 'male';
   };
 }
 

@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
+import { indexUserInterviewSession, scheduleBackgroundIndex } from '../ai/index.js';
 import { getSupabaseAdmin } from '../lib/supabase.js';
 import { requireAuth } from '../middleware/auth.js';
 import { AppError, asyncHandler } from '../middleware/errorHandler.js';
@@ -301,6 +302,7 @@ analyticsRouter.post(
     const userId = req.auth!.user.id;
     const supabase = getSupabaseAdmin();
 
+    const completedAt = parsed.completedAt ?? new Date().toISOString();
     const { error } = await supabase.from('interview_sessions').upsert(
       {
         id: parsed.id,
@@ -315,7 +317,7 @@ analyticsRouter.post(
         weak_topics: parsed.weakTopics,
         transcript: parsed.transcript,
         proctor_events: parsed.proctorEvents,
-        completed_at: parsed.completedAt ?? new Date().toISOString(),
+        completed_at: completedAt,
       },
       { onConflict: 'id' },
     );
@@ -323,6 +325,24 @@ analyticsRouter.post(
     if (error) {
       throw new AppError(500, 'INTERVIEW_SAVE_FAILED', error.message);
     }
+
+    scheduleBackgroundIndex('interview-session', () =>
+      indexUserInterviewSession(userId, {
+        id: parsed.id,
+        resumeTitle: parsed.resumeTitle,
+        targetRole: parsed.targetRole,
+        difficulty: parsed.difficulty,
+        completedAt,
+        overallScorePct: Math.round(parsed.overallScorePct),
+        integrityScorePct: Math.round(parsed.integrityScorePct),
+        answeredCount: parsed.answeredCount,
+        coachedCount: parsed.coachedCount,
+        weakTopics: parsed.weakTopics,
+        transcript: parsed.transcript as unknown as InterviewSessionSummary['transcript'],
+        proctorEvents:
+          parsed.proctorEvents as unknown as InterviewSessionSummary['proctorEvents'],
+      }),
+    );
 
     await incrementDailyPractice(userId, 'interview');
     const snapshot = await computeUserGrowthSnapshot(userId);

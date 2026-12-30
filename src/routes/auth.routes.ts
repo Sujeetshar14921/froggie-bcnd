@@ -86,8 +86,25 @@ const preferencesSchema = z.object({
   theme: z.enum(['light', 'dark']).optional(),
   emailNotifications: z.boolean().optional(),
   aiLanguage: z
-    .enum(['en-IN', 'en-US', 'hi-IN', 'es-ES', 'fr-FR', 'de-DE', 'ta-IN', 'te-IN', 'bn-IN', 'mr-IN', 'ja-JP'])
+    .enum([
+      'en-IN',
+      'en-US',
+      'hinglish',
+      'hi-IN',
+      'es-ES',
+      'fr-FR',
+      'de-DE',
+      'ta-IN',
+      'te-IN',
+      'bn-IN',
+      'mr-IN',
+      'ja-JP',
+    ])
     .optional(),
+  aiVoiceCountry: z
+    .enum(['IN', 'US', 'GB', 'AU', 'CA', 'IE', 'DE', 'FR', 'ES', 'JP'])
+    .optional(),
+  aiVoiceGender: z.enum(['female', 'male']).optional(),
 });
 
 export const profileUpdateSchema = z.object({
@@ -984,6 +1001,21 @@ authRouter.patch(
           ...(typeof (nextPrefs as Record<string, unknown>).aiLanguage === 'string'
             ? { aiLanguage: String((nextPrefs as Record<string, unknown>).aiLanguage) }
             : {}),
+          ...(typeof (nextPrefs as Record<string, unknown>).aiVoiceCountry === 'string'
+            ? {
+                aiVoiceCountry: String(
+                  (nextPrefs as Record<string, unknown>).aiVoiceCountry,
+                ).toUpperCase(),
+              }
+            : {}),
+          ...((nextPrefs as Record<string, unknown>).aiVoiceGender === 'male' ||
+          (nextPrefs as Record<string, unknown>).aiVoiceGender === 'female'
+            ? {
+                aiVoiceGender: (nextPrefs as Record<string, unknown>).aiVoiceGender as
+                  | 'female'
+                  | 'male',
+              }
+            : {}),
         },
       },
     });
@@ -1106,6 +1138,12 @@ authRouter.patch(
               : true,
           ...(typeof nextPrefs.aiLanguage === 'string' && nextPrefs.aiLanguage.trim()
             ? { aiLanguage: nextPrefs.aiLanguage.trim() }
+            : {}),
+          ...(typeof nextPrefs.aiVoiceCountry === 'string' && nextPrefs.aiVoiceCountry.trim()
+            ? { aiVoiceCountry: nextPrefs.aiVoiceCountry.trim().toUpperCase() }
+            : {}),
+          ...(nextPrefs.aiVoiceGender === 'male' || nextPrefs.aiVoiceGender === 'female'
+            ? { aiVoiceGender: nextPrefs.aiVoiceGender }
             : {}),
         },
       },

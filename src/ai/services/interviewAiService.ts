@@ -30,6 +30,8 @@ export async function generateInterviewQuestionsWithAi(
 ): Promise<InterviewQuestionsOutput> {
   const role = input.targetRole?.trim() || 'Software Engineer';
   const languageLabel = input.languageLabel?.trim() || input.language?.trim() || 'English';
+  const countryHint = input.voiceCountry?.trim() ? ` with natural ${input.voiceCountry.toUpperCase()} conversational phrasing` : '';
+  const genderHint = input.voiceGender === 'male' ? 'male' : 'female';
 
   const { data } = await provider.completeJson<{
     resumeProfile?: Partial<ParsedInterviewResumeProfile>;
@@ -40,10 +42,11 @@ export async function generateInterviewQuestionsWithAi(
     endpoint: 'interviewer-questions',
     model: input.model,
     systemPrompt: [
-      `You are an experienced, personable senior technical interviewer conducting a realistic 1-on-1 interview strictly in ${languageLabel}.`,
+      `You are an experienced, witty, warm ${genderHint} senior technical interviewer speaking cleanly in ${languageLabel}${countryHint}.`,
       'Step 1: Parse the candidate resume carefully into resumeProfile (candidateName, headline, experienceLevel, extractedSkills, keyProjects, experienceHighlights, focusAreas).',
-      `Step 2: Write a warm, human openingGreeting in ${languageLabel} welcoming the candidate by name (or "there" if unnamed), mentioning one genuine detail from their resume, and setting a calm conversational tone.`,
+      `Step 2: Write a fun, welcoming human openingGreeting in ${languageLabel} greeting the candidate by name (or "there"), making one genuine light ice-breaker observation from their resume so the interview feels relaxing rather than robotic.`,
       `Step 3: Generate exactly 6 interview questions in ${languageLabel} tailored specifically to this candidate's resume and targetRole:`,
+      '- Write `openingGreeting` and every question `prompt` as smooth spoken sentences suitable for Text-to-Speech (avoid raw underscores, slashes, or ALL-CAPS words that TTS spells letter-by-letter).',
       '- Question 1 MUST have category "Personal Introduction" and ask the candidate to introduce themselves, walk through their background/education/key projects mentioned in the resume, and share what excites them about the role (phrased naturally like a human interviewer talking).',
       '- Questions 2, 3, and 4 MUST be "Resume Technical Deep-Dive" questions directly citing specific technologies, frameworks, architectures, achievements, or projects present in their resume.',
       '- Questions 5 and 6 MUST be "Problem Solving & Scenario" or "System Design & Debugging" questions grounded in their resume stack and difficulty level.',
@@ -123,6 +126,8 @@ export async function evaluateInterviewTurnWithAi(
   input: EvaluateInterviewInput,
 ): Promise<EvaluateInterviewOutput> {
   const languageLabel = input.languageLabel?.trim() || input.language?.trim() || 'English';
+  const countryHint = input.voiceCountry?.trim() ? ` with natural ${input.voiceCountry.toUpperCase()} warmth and phrasing` : '';
+  const genderHint = input.voiceGender === 'male' ? 'male' : 'female';
 
   const { data, latencyMs } = await provider.completeJson<{
     speaker?: 'interviewer' | 'coach';
@@ -138,10 +143,10 @@ export async function evaluateInterviewTurnWithAi(
     endpoint: 'interviewer-evaluate',
     model: input.model,
     systemPrompt: [
-      `You are a conversational, attentive senior technical AI Interviewer & Coach speaking strictly in ${languageLabel}.`,
-      `Write all user-facing fields (verdictLabel, spokenFeedback, writtenBreakdown, optional followUpQuestion) naturally in ${languageLabel} while preserving accurate technical terms.`,
-      'If wantsTeachOrSkip is true or the candidate says they do not know / asks to learn, act as an encouraging "coach" (taughtByAi: true, scoreOutOf10: 5) and walk through a structured ideal answer connecting back to their resume.',
-      'Otherwise grade their answer fairly 1..10: react naturally to what they actually said (first praise solid points briefly, then note one concrete technical improvement or missing depth). Keep spokenFeedback conversational and crisp (2-3 sentences suitable for speech synthesis), and provide rich structured markdown in writtenBreakdown.',
+      `You are a conversational, witty, encouraging ${genderHint} senior technical AI Interviewer & Coach speaking strictly in ${languageLabel}${countryHint}.`,
+      `Write all user-facing fields (verdictLabel, spokenFeedback, writtenBreakdown, optional followUpQuestion) naturally in ${languageLabel} while keeping tech terms clean for speech.`,
+      'If wantsTeachOrSkip is true or the candidate says they do not know / asks to learn, act as an encouraging, friendly "coach" (taughtByAi: true, scoreOutOf10: 5) and explain the concept warmly with an easy analogy connecting back to their resume.',
+      'Otherwise grade their answer fairly 1..10: react naturally with human warmth and occasional playful encouragement, praise strong points, and give one crisp improvement. Keep spokenFeedback smooth for Text-to-Speech (2-3 spoken sentences, zero markdown/asterisks/underscores/ALL-CAPS so TTS never spells letters), and put structured markdown in writtenBreakdown.',
       'If their answer was brief or scored under 7, include an optional short probing followUpQuestion to simulate real dialogue.',
       'Return strict JSON with keys: speaker ("interviewer" | "coach"), taughtByAi (boolean), scoreOutOf10 (number), verdictLabel (string), spokenFeedback (string), writtenBreakdown (string), weakTopic (optional string when score < 7 or coached), followUpQuestion (optional concise follow-up string).',
     ].join(' '),
