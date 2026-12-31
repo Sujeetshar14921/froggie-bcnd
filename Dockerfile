@@ -12,37 +12,29 @@ RUN curl -fsSL "https://github.com/tectonic-typesetting/tectonic/releases/downlo
   && rm -f /tmp/tectonic.tar.gz \
   && tectonic --version
 
-# Pre-warm TeX Live bundle + article, beamer presentations, books, certificates & common fonts into container cache
+# Pre-warm TeX Live bundle + common resume packages & font sizes into container cache
 ENV TECTONIC_CACHE_DIR=/opt/tectonic-cache
 RUN mkdir -p /opt/tectonic-cache \
   && printf '%s\n' \
     '\documentclass[10pt,a4paper]{article}' \
     '\usepackage[margin=0.55in]{geometry}' \
     '\usepackage[explicit]{titlesec}' \
-    '\usepackage{enumitem,hyperref,xcolor,graphicx,tabularx,multicol,paracol,tcolorbox,fontawesome5,booktabs,amsmath,amssymb,tikz,lmodern}' \
+    '\usepackage{enumitem,hyperref,xcolor,graphicx,tabularx,multicol,paracol,tcolorbox,fontawesome5,booktabs,amsmath,tikz}' \
     '\begin{document}\textbf{\sffamily Warmup} {\footnotesize x} {\small \scshape Y} \href{https://froggie.site}{F}\end{document}' \
     > /tmp/warmup10.tex \
   && printf '%s\n' \
     '\documentclass[11pt,a4paper]{article}' \
-    '\usepackage[margin=0.6in,landscape]{geometry}' \
+    '\usepackage[margin=0.6in]{geometry}' \
     '\usepackage{xcolor,paracol,titlesec,graphicx,tikz,hyperref}' \
     '\begin{document}{\small Warmup 11pt}\begin{tikzpicture}\node[font=\footnotesize\bfseries]{PHOTO};\end{tikzpicture}\end{document}' \
     > /tmp/warmup11.tex \
   && printf '%s\n' \
-    '\documentclass[aspectratio=169]{beamer}' \
-    '\usepackage{tikz,xcolor,booktabs,amsmath}' \
-    '\begin{document}\begin{frame}{Warmup}Beamer slide\end{frame}\end{document}' \
-    > /tmp/warmup_beamer.tex \
-  && printf '%s\n' \
-    '\documentclass[11pt,openany]{book}' \
-    '\usepackage[margin=0.8in]{geometry}' \
-    '\usepackage{xcolor,hyperref,titlesec,fancyhdr}' \
-    '\begin{document}\chapter{Warmup}Book body\end{document}' \
-    > /tmp/warmup_book.tex \
+    '\documentclass[12pt,a4paper]{article}' \
+    '\begin{document}Warmup 12pt\end{document}' \
+    > /tmp/warmup12.tex \
   && tectonic --untrusted -o /tmp /tmp/warmup10.tex \
   && tectonic --untrusted -o /tmp /tmp/warmup11.tex \
-  && tectonic --untrusted -o /tmp /tmp/warmup_beamer.tex \
-  && tectonic --untrusted -o /tmp /tmp/warmup_book.tex \
+  && tectonic --untrusted -o /tmp /tmp/warmup12.tex \
   && rm -f /tmp/warmup*.tex /tmp/warmup*.pdf
 
 WORKDIR /app
