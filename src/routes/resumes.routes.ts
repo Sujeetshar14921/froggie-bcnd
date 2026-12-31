@@ -148,13 +148,13 @@ const resumeDataSchema = z
   .optional();
 
 const createResumeSchema = z.object({
-  id: z.string().trim().min(1).max(120).optional(),
+  id: z.string().trim().min(1).max(160).optional(),
   title: z.string().trim().min(1).max(160),
   documentKind: z.string().trim().min(1).max(60).optional(),
   linkedResumeId: z.string().trim().optional(),
   parentResumeId: z.string().trim().optional(),
   tailoredForRole: z.string().trim().optional(),
-  template: z.string().trim().min(1).max(80).default('blank'),
+  template: z.string().trim().min(1).max(160).default('blank'),
   entryFile: z.string().trim().min(1).max(160).default(MAIN_ENTRY_FILE),
   folders: z.array(z.string()).default([]),
   files: z.array(projectFileSchema).default([]),

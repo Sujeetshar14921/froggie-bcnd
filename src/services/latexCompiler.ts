@@ -408,7 +408,33 @@ async function resolveChildEnvForCompiler(engine: TexEngineKind): Promise<NodeJS
   return childEnv;
 }
 
+const MAX_CONCURRENT_TEX_COMPILES = env.isProduction ? 1 : 2;
+let activeTexCompiles = 0;
+const texCompileWaiters: Array<() => void> = [];
+
+async function withTexCompilerSlot<T>(task: () => Promise<T>): Promise<T> {
+  if (activeTexCompiles >= MAX_CONCURRENT_TEX_COMPILES) {
+    await new Promise<void>((resolve) => {
+      texCompileWaiters.push(resolve);
+    });
+  }
+  activeTexCompiles += 1;
+  try {
+    return await task();
+  } finally {
+    activeTexCompiles -= 1;
+    const next = texCompileWaiters.shift();
+    if (next) next();
+  }
+}
+
 export async function compileLatexProject(
+  input: CompileLatexProjectInput,
+): Promise<CompileLatexProjectResult> {
+  return withTexCompilerSlot(() => executeLatexCompile(input));
+}
+
+async function executeLatexCompile(
   input: CompileLatexProjectInput,
 ): Promise<CompileLatexProjectResult> {
   const started = Date.now();

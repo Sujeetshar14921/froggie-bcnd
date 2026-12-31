@@ -31,7 +31,11 @@ export function createApp() {
           return;
         }
         const normalized = origin.replace(/\/+$/, '');
-        if (env.allAllowedOrigins.includes(normalized) || !env.isProduction) {
+        if (
+          env.allAllowedOrigins.includes(normalized) ||
+          /^https:\/\/froggie[a-z0-9-]*\.vercel\.app$/i.test(normalized) ||
+          !env.isProduction
+        ) {
           callback(null, true);
           return;
         }

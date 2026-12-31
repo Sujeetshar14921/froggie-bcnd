@@ -39,7 +39,7 @@ interface TemplateRow {
 
 const templatePdfCache = new Map<string, { versionKey: string; buffer: Buffer }>();
 const previewCompileInFlight = new Map<string, Promise<Buffer>>();
-const MAX_CONCURRENT_PREVIEW_COMPILES = 3;
+const MAX_CONCURRENT_PREVIEW_COMPILES = env.isProduction ? 1 : 2;
 let activePreviewCompiles = 0;
 const previewCompileWaiters: Array<() => void> = [];
 const PREVIEW_DISK_CACHE_DIR = path.join(os.tmpdir(), 'froggie-preview-pdfs');
