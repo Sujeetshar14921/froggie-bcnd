@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { Router } from 'express';
 import { env } from '../config/env.js';
 import { getSupabaseAdmin } from '../lib/supabase.js';
@@ -42,10 +42,7 @@ const previewCompileInFlight = new Map<string, Promise<Buffer>>();
 const MAX_CONCURRENT_PREVIEW_COMPILES = 3;
 let activePreviewCompiles = 0;
 const previewCompileWaiters: Array<() => void> = [];
-const PREVIEW_DISK_CACHE_DIR = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  '../../.tex-cache/preview-pdfs',
-);
+const PREVIEW_DISK_CACHE_DIR = path.join(os.tmpdir(), 'froggie-preview-pdfs');
 
 function getSafeCacheId(templateId: string): string {
   return templateId.replace(/[^a-zA-Z0-9._-]+/g, '_') || 'template';
